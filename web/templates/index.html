@@ -138,8 +138,8 @@ function renderStatus(data) {
 
     let label;
     if (data.stopping) {
-        // SIGINT sent to a bot the dashboard did not start; it is still
-        // finishing its in-flight transcriptions.
+        // SIGINT sent; the bot is still finishing its in-flight
+        // transcriptions.
         label = "Stopping...";
     } else if (data.status === "initializing") {
         label = "Initializing";
@@ -156,7 +156,8 @@ function renderStatus(data) {
 
     const processAlive = ["ready", "unhealthy", "starting", "initializing"].includes(data.status);
     // An externally-launched bot can be stopped (SIGINT) but not started
-    // here, and is signalled only once (a second Ctrl-C cuts its cleanup).
+    // here. Either bot is signalled only once (a second Ctrl-C cuts its
+    // cleanup), so Stop stays off while it is stopping.
     startBtn.disabled = data.external || processAlive;
     stopBtn.disabled = !processAlive || !!data.stopping;
 

@@ -407,3 +407,61 @@ def test_own_stop_waits_out_the_transcription_drain_before_killing(
         # killed only when it outlives the whole wait
         assert proc.killed is (not exits)
         assert bm._process is None
+
+
+def test_own_stop_is_signalled_once_and_reads_as_stopping(monkeypatch, tmp_path):
+    """roborev #8397: while stop() waits out the drain, the bot the dashboard
+    started must read as "stopping" (so the poll keeps Stop disabled) and a
+    second Stop must not send another SIGINT, which would cut the drain."""
+    import signal
+    import subprocess
+    import threading
+    import time
+
+    class SlowProc:
+        pid = 778
+
+        def __init__(self):
+            self.exit = threading.Event()
+            self.signals = []
+            self.killed = False
+
+        def poll(self):
+            return 0 if self.exit.is_set() else None
+
+        def send_signal(self, sig):
+            self.signals.append(sig)
+
+        def wait(self, timeout=None):
+            if not self.exit.wait(timeout):
+                raise subprocess.TimeoutExpired("main.py", timeout)
+            return 0
+
+        def kill(self):
+            self.killed = True
+            self.exit.set()
+
+    health = tmp_path / "h.json"
+    health.write_text('{"phase": "ready"}')
+    monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(health))
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(tmp_path / "s.json"))
+    monkeypatch.setattr(bm_mod, "OWN_STOP_WAIT_S", 2)
+    bm = BotManager()
+    bm._process = proc = SlowProc()
+    results = []
+    first = threading.Thread(target=lambda: results.append(bm.stop()))
+    first.start()
+    deadline = time.monotonic() + 2
+    while not proc.signals and time.monotonic() < deadline:
+        time.sleep(0.01)
+    try:
+        assert proc.signals == [signal.SIGINT]
+        assert bm.status().get("stopping") is True
+        assert bm.stop() is False
+        assert proc.signals == [signal.SIGINT]
+    finally:
+        proc.exit.set()
+        first.join(timeout=5)
+    assert results == [True]
+    assert not proc.killed and bm._process is None
+    assert bm.status()["status"] == "stopped"

@@ -35,10 +35,13 @@ class BotManager:
         self._process = None
         self._stderr_log = None
         self._stderr_fh = None
-        # pid of a bot we did not start that stop() has sent SIGINT to.
-        # The lock makes check-and-signal one step, so two Stop requests
-        # (two tabs) cannot both send it.
+        # pid of a bot we did not start that stop() has sent SIGINT to, and
+        # whether the bot we started has been sent it. The lock makes
+        # check-and-signal one step, so two Stop requests (two tabs, or a
+        # click after the poll re-enabled the button) cannot both send it:
+        # a second SIGINT cuts the bot's drain short.
         self._stopping_pid = None
+        self._own_stopping = False
         self._stop_lock = threading.Lock()
 
     def _close_stderr_fh(self):
@@ -51,7 +54,8 @@ class BotManager:
 
     @property
     def running(self):
-        return self._process is not None and self._process.poll() is None
+        proc = self._process
+        return proc is not None and proc.poll() is None
 
     def _python_executable(self):
         if os.path.isfile(VENV_PYTHON):
@@ -183,7 +187,9 @@ class BotManager:
         return result
 
     def status(self):
-        if self._process is None:
+        # One read: stop() may clear self._process from another thread.
+        proc = self._process
+        if proc is None:
             # We didn't spawn it — but it may be running externally
             # (`make start`, a detached run). Require BOTH a health file
             # AND a live process running this project's main.py (see
@@ -202,11 +208,13 @@ class BotManager:
                 result["stopping"] = pid == self._stopping_pid
                 return result
             return {"status": "stopped", "pid": None, "external": False}
-        rc = self._process.poll()
+        rc = proc.poll()
         if rc is None:
-            return self._status_from_health(
-                self._read_health(), self._process.pid, external=False
+            result = self._status_from_health(
+                self._read_health(), proc.pid, external=False
             )
+            result["stopping"] = self._own_stopping
+            return result
         error = self._read_stderr()
         return {
             "status": "crashed",
@@ -255,16 +263,27 @@ class BotManager:
                 pass
 
     def stop(self):
-        if not self.running:
+        with self._stop_lock:
+            proc = self._process
+            if proc is None or proc.poll() is not None:
+                proc = None
+            elif self._own_stopping:
+                return False
+            else:
+                self._own_stopping = True
+                proc.send_signal(signal.SIGINT)
+        if proc is None:
             return self._stop_external()
-        self._process.send_signal(signal.SIGINT)
         try:
-            self._process.wait(timeout=OWN_STOP_WAIT_S)
+            proc.wait(timeout=OWN_STOP_WAIT_S)
         except subprocess.TimeoutExpired:
-            self._process.kill()
-        self._process = None
-        self._close_stderr_fh()
-        self._clear_state_files()
+            proc.kill()
+        with self._stop_lock:
+            if self._process is proc:
+                self._process = None
+                self._close_stderr_fh()
+                self._clear_state_files()
+            self._own_stopping = False
         return True
 
     def _signal(self, pid, sig):
