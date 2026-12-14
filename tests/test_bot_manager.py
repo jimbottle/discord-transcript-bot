@@ -283,10 +283,42 @@ def test_stop_external_slow_exit_is_stopping_and_never_signalled_twice(
     assert s["external"] is True and s["stopping"] is True
     assert bm.stop() is False
     assert len(signals) == 1
-    # it exits; the pid is no longer found
+    # a failed lookup while it drains does not forget it (no second SIGINT)
     monkeypatch.setattr(bm, "_find_bot_pid", lambda health=None: None)
     assert bm.status()["status"] == "stopped"
+    assert bm.stop() is False and len(signals) == 1
+    # once the process has exited, status() forgets it
+    monkeypatch.setattr(bm, "_exited", lambda p: True)
+    bm.status()
     assert bm._stopping_pid is None
+
+
+def test_stop_external_concurrent_requests_signal_once(monkeypatch, tmp_path):
+    """Two Stop requests at once (two tabs): one SIGINT."""
+    import threading
+
+    bm, signals, _, _ = _external(monkeypatch, tmp_path, pid=4321, exited=False)
+    gate = threading.Barrier(2)
+    real_find = bm._find_bot_pid
+
+    def slow_find(health=None):
+        try:
+            gate.wait(timeout=0.5)
+        except threading.BrokenBarrierError:
+            pass
+        return real_find(health)
+
+    monkeypatch.setattr(bm, "_find_bot_pid", slow_find)
+    results = []
+    threads = [
+        threading.Thread(target=lambda: results.append(bm.stop())) for _ in range(2)
+    ]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert sorted(results) == [False, True]
+    assert len(signals) == 1
 
 
 def test_external_status_is_not_stopping_before_stop(monkeypatch):

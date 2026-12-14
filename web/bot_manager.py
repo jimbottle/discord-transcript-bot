@@ -4,6 +4,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -26,7 +27,10 @@ class BotManager:
         self._stderr_log = None
         self._stderr_fh = None
         # pid of a bot we did not start that stop() has sent SIGINT to.
+        # The lock makes check-and-signal one step, so two Stop requests
+        # (two tabs) cannot both send it.
         self._stopping_pid = None
+        self._stop_lock = threading.Lock()
 
     def _close_stderr_fh(self):
         if self._stderr_fh is not None:
@@ -177,11 +181,13 @@ class BotManager:
             # _find_bot_pid). Read health once and reuse it (no
             # double-read / TOCTOU). Skip the process lookups entirely
             # when there's no health file.
+            if self._stopping_pid is not None and self._exited(self._stopping_pid):
+                # The bot we signalled is gone. Asked of the process itself,
+                # not of _find_bot_pid, so a failed lookup cannot clear it
+                # and let Stop send a second SIGINT.
+                self._stopping_pid = None
             health = self._read_health()
             pid = self._find_bot_pid(health) if health is not None else None
-            if pid != self._stopping_pid:
-                # The one we signalled is gone (or it is another bot now).
-                self._stopping_pid = None
             if pid is not None:
                 result = self._status_from_health(health, pid, external=True)
                 result["stopping"] = pid == self._stopping_pid
@@ -279,17 +285,20 @@ class BotManager:
         which is what writes the last utterances to the transcript.
         Returns True when the signal was sent.
         """
-        health = self._read_health()
-        if health is None:
-            return False
-        pid = self._find_bot_pid(health)
-        if pid is None or pid == self._stopping_pid or not self._is_bot(pid):
-            return False
-        try:
-            self._signal(pid, signal.SIGINT)
-        except OSError:
-            return False
-        self._stopping_pid = pid
+        with self._stop_lock:
+            if self._stopping_pid is not None:
+                return False
+            health = self._read_health()
+            if health is None:
+                return False
+            pid = self._find_bot_pid(health)
+            if pid is None or not self._is_bot(pid):
+                return False
+            try:
+                self._signal(pid, signal.SIGINT)
+            except OSError:
+                return False
+            self._stopping_pid = pid
         deadline = time.monotonic() + EXTERNAL_STOP_WAIT_S
         while time.monotonic() < deadline:
             if self._exited(pid):
