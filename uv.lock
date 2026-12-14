@@ -919,7 +919,7 @@ requires-dist = [
     { name = "flask" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "openai" },
-    { name = "py-cord", extras = ["voice"], git = "https://github.com/Pycord-Development/pycord?rev=fix%2Fvoice-rec-2" },
+    { name = "py-cord", extras = ["voice"], git = "https://github.com/Pycord-Development/pycord?rev=a61fdc9bb986df4143a7819693ac56936bb968ef" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
     { name = "reportlab" },
@@ -2895,8 +2895,8 @@ wheels = [
 
 [[package]]
 name = "py-cord"
-version = "2.8.2.dev91+g10a5e8cf1"
-source = { git = "https://github.com/Pycord-Development/pycord?rev=fix%2Fvoice-rec-2#10a5e8cf13bd8db21f95baf62cf866056d1e1091" }
+version = "2.8.0rc2.dev44+ga61fdc9bb"
+source = { git = "https://github.com/Pycord-Development/pycord?rev=a61fdc9bb986df4143a7819693ac56936bb968ef#a61fdc9bb986df4143a7819693ac56936bb968ef" }
 dependencies = [
     { name = "aiohttp" },
     { name = "typing-extensions" },
