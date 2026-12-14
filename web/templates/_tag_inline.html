@@ -7,18 +7,10 @@
   recording alone. Variables: filename, session (session_info dict),
   tag_choices, form_id (unique on the page).
 
-  A recording can carry an id the library no longer has (library.yml is
-  edited by hand). That id is shown as the selected option, never as
-  "none": the row then says what the tag really is, and a save that still
-  carries it is refused by the endpoint ("unknown campaign ...") instead of
-  quietly clearing it. Picking a real value, or "none", for that field
-  fixes it (roborev #7166).
+  An id the library no longer has is shown as itself, not as "none"
+  (stale() in _tag_macros.html).
 #}
-{% macro stale(current, choices) -%}
-{% if current and current not in choices | map(attribute='id') | list -%}
-<option value="{{ current }}" selected>{{ current }} (not in library)</option>
-{%- endif %}
-{%- endmacro %}
+{% from "_tag_macros.html" import stale %}
 <td>
     <form id="{{ form_id }}" class="tag-inline" data-url="{{ url_for('retag_transcript', filename=filename) }}"></form>
     <select name="campaign" form="{{ form_id }}" aria-label="Campaign of {{ filename }}"
