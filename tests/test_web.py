@@ -1895,6 +1895,50 @@ def test_inline_tag_row_shows_a_tag_the_library_no_longer_has(client, deletable)
     assert sessions.read_meta(files[0]).campaign == "ghost-campaign"
 
 
+def test_transcript_page_editor_shows_a_tag_the_library_no_longer_has(
+    client, deletable
+):
+    """discord-transcript-bot-ufm: the transcript page's own editor had no
+    option for a stale id, so it showed "— none —" and Save posted an empty
+    value that cleared the tag. It now shows the id, like the list's row, and
+    the save it sends (the selected values) keeps it."""
+    from src import sessions
+
+    tdir, _, files = deletable
+    meta = sessions.read_meta(files[0])
+    meta.campaign, meta.game, meta.group = "ghost-campaign", "old-game", "gone-group"
+    sessions.write_meta(files[0], meta)
+    page = client.get(f"/transcripts/{files[0].name}").get_data(as_text=True)
+    editor = page[page.index('class="tag-form"') :]
+    for stale in ("ghost-campaign", "old-game", "gone-group"):
+        assert (
+            f'<option value="{stale}" selected>{stale} (not in library)</option>'
+            in editor
+        )
+    # the editor's only selected options are the stale ones, so Save posts them
+    assert editor.count(" selected>") == 3
+    r = client.post(
+        f"/transcripts/{files[0].name}/tag",
+        json={
+            "campaign": "ghost-campaign",
+            "game": "old-game",
+            "group": "gone-group",
+            "whole_session": False,
+        },
+        headers=_XHR,
+    )
+    assert r.status_code == 200, r.get_json()
+    after = sessions.read_meta(files[0])
+    assert (after.campaign, after.game, after.group) == (
+        "ghost-campaign",
+        "old-game",
+        "gone-group",
+    )
+    # a recording with nothing stale gets no such option
+    other = client.get(f"/transcripts/{files[1].name}").get_data(as_text=True)
+    assert "(not in library)" not in other
+
+
 def test_inline_tag_row_clears_one_stale_tag_beside_another(client, deletable):
     """roborev #7167: with two stale ids on a row, every save posted the other
     one too and was refused, so neither could be cleared. The row now posts

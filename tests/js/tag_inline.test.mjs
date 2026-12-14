@@ -88,6 +88,19 @@ function setup(response) {
   assert.equal(t.timers.length, 0);
 }
 
+// A campaign the library no longer has carries no data-game/data-group
+// (templates/_tag_macros.html). Choosing it again keeps game and group
+// instead of clearing them (discord-transcript-bot-ufm).
+{
+  const t = setup({ ok: true, status: 200, body: { updated: ["a.txt"] } });
+  t.campaign.options.push({ value: "ghost-campaign", dataset: {} });
+  t.campaign.value = "ghost-campaign";
+  await t.campaign.fire();
+  assert.deepEqual(t.posts[0].body, {
+    campaign: "ghost-campaign", game: "cyberpunk-red", group: "noah-gm", whole_session: true,
+  });
+}
+
 // An unreachable dashboard is reported as such.
 {
   const t = setup(new TypeError("Failed to fetch"));
