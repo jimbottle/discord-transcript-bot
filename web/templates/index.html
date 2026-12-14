@@ -22,11 +22,11 @@
             {%- endif -%}
         </span>
         <button id="btn-bot-start" type="button" {% if bot_status.external or bot_status.status in ('ready', 'unhealthy', 'starting', 'initializing') %}disabled{% endif %}>Start Bot</button>
-        <button id="btn-bot-stop" type="button" class="secondary" {% if bot_status.external or bot_status.status not in ('ready', 'unhealthy', 'starting', 'initializing') %}disabled{% endif %}>Stop Bot</button>
+        <button id="btn-bot-stop" type="button" class="secondary" {% if bot_status.stopping or bot_status.status not in ('ready', 'unhealthy', 'starting', 'initializing') %}disabled{% endif %}>Stop Bot</button>
         <span id="pid-label" class="search-meta">{% if bot_status.pid %}pid {{ bot_status.pid }}{% endif %}</span>
     </div>
     <p id="external-note" class="search-meta" style="{% if not bot_status.external %}display:none{% endif %}">
-        Launched outside the dashboard (e.g. <code>make start</code>) — start/stop are disabled here; manage it from where it was started.
+        Launched outside the dashboard (e.g. <code>make start</code>). Stop sends it Ctrl-C, so it finishes the transcriptions in flight before it exits; Start stays off while it runs.
     </p>
     {% if bot_state and bot_status.status not in ('stopped', 'crashed') %}
     {# Authoritative runtime state the bot itself wrote — not the
@@ -137,7 +137,11 @@ function renderStatus(data) {
     const stopBtn = document.getElementById("btn-bot-stop");
 
     let label;
-    if (data.status === "initializing") {
+    if (data.stopping) {
+        // SIGINT sent to a bot the dashboard did not start; it is still
+        // finishing its in-flight transcriptions.
+        label = "Stopping...";
+    } else if (data.status === "initializing") {
         label = "Initializing";
         if (data.current_check) label += ": " + data.current_check;
         label += "...";
@@ -151,9 +155,10 @@ function renderStatus(data) {
     badge.className = "status-badge status-" + data.status;
 
     const processAlive = ["ready", "unhealthy", "starting", "initializing"].includes(data.status);
-    // An externally-launched bot can't be controlled from here.
+    // An externally-launched bot can be stopped (SIGINT) but not started
+    // here, and is signalled only once (a second Ctrl-C cuts its cleanup).
     startBtn.disabled = data.external || processAlive;
-    stopBtn.disabled = data.external || !processAlive;
+    stopBtn.disabled = !processAlive || !!data.stopping;
 
     const note = document.getElementById("external-note");
     if (note) note.style.display = data.external ? "" : "none";

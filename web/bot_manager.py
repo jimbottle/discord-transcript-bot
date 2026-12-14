@@ -4,11 +4,20 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENV_PYTHON = os.path.join(PROJECT_ROOT, "venv", "bin", "python")
 HEALTH_STATUS_FILE = os.path.join(PROJECT_ROOT, ".logs", "health_status.json")
 BOT_STATE_FILE = os.path.join(PROJECT_ROOT, ".logs", "bot_state.json")
+
+# How long stop() waits for a bot it did not start to exit after SIGINT.
+# The bot treats SIGINT as KeyboardInterrupt and runs stop_and_cleanup,
+# which can wait up to DRAIN_TIMEOUT_S (60 s) for in-flight transcriptions,
+# so it may still be running when this runs out; status() then reports it
+# as "stopping" until it is gone.
+EXTERNAL_STOP_WAIT_S = 10
+EXTERNAL_STOP_POLL_S = 0.25
 
 
 class BotManager:
@@ -16,6 +25,8 @@ class BotManager:
         self._process = None
         self._stderr_log = None
         self._stderr_fh = None
+        # pid of a bot we did not start that stop() has sent SIGINT to.
+        self._stopping_pid = None
 
     def _close_stderr_fh(self):
         if self._stderr_fh is not None:
@@ -168,8 +179,13 @@ class BotManager:
             # when there's no health file.
             health = self._read_health()
             pid = self._find_bot_pid(health) if health is not None else None
+            if pid != self._stopping_pid:
+                # The one we signalled is gone (or it is another bot now).
+                self._stopping_pid = None
             if pid is not None:
-                return self._status_from_health(health, pid, external=True)
+                result = self._status_from_health(health, pid, external=True)
+                result["stopping"] = pid == self._stopping_pid
+                return result
             return {"status": "stopped", "pid": None, "external": False}
         rc = self._process.poll()
         if rc is None:
@@ -199,14 +215,11 @@ class BotManager:
     def start(self):
         if self.running:
             return False
+        self._stopping_pid = None
         # Close any leftover stderr handle from a prior run
         self._close_stderr_fh()
         # Clear stale health file from any previous run
-        for _stale in (HEALTH_STATUS_FILE, BOT_STATE_FILE):
-            try:
-                os.remove(_stale)
-            except FileNotFoundError:
-                pass
+        self._clear_state_files()
         self._stderr_log = os.path.join(PROJECT_ROOT, ".logs", "bot_stderr.log")
         os.makedirs(os.path.dirname(self._stderr_log), exist_ok=True)
         self._stderr_fh = open(self._stderr_log, "a")
@@ -218,9 +231,17 @@ class BotManager:
         )
         return True
 
+    @staticmethod
+    def _clear_state_files():
+        for _stale in (HEALTH_STATUS_FILE, BOT_STATE_FILE):
+            try:
+                os.remove(_stale)
+            except FileNotFoundError:
+                pass
+
     def stop(self):
         if not self.running:
-            return False
+            return self._stop_external()
         self._process.send_signal(signal.SIGINT)
         try:
             self._process.wait(timeout=10)
@@ -228,9 +249,52 @@ class BotManager:
             self._process.kill()
         self._process = None
         self._close_stderr_fh()
-        for _stale in (HEALTH_STATUS_FILE, BOT_STATE_FILE):
-            try:
-                os.remove(_stale)
-            except FileNotFoundError:
-                pass
+        self._clear_state_files()
+        return True
+
+    def _signal(self, pid, sig):
+        os.kill(pid, sig)
+
+    def _exited(self, pid):
+        """`pid` has exited. A zombie (exited, not yet reaped by its
+        parent) is still in the process table, but ps no longer shows
+        its command line. A failed ps counts as still running."""
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        command = self._proc_command(pid)
+        return command is not None and "main.py" not in command
+
+    def _stop_external(self):
+        """SIGINT a bot we did not start (`make start`, a detached run),
+        so it shuts down the way Ctrl-C does (discord-transcript-bot-vc7).
+
+        Only the pid status() would report: one the health file names,
+        or found by _find_bot_pid, and checked again right before the
+        signal because a pid can be reused. It is never killed, and never
+        sent SIGINT twice: a second one interrupts the bot's own cleanup,
+        which is what writes the last utterances to the transcript.
+        Returns True when the signal was sent.
+        """
+        health = self._read_health()
+        if health is None:
+            return False
+        pid = self._find_bot_pid(health)
+        if pid is None or pid == self._stopping_pid or not self._is_bot(pid):
+            return False
+        try:
+            self._signal(pid, signal.SIGINT)
+        except OSError:
+            return False
+        self._stopping_pid = pid
+        deadline = time.monotonic() + EXTERNAL_STOP_WAIT_S
+        while time.monotonic() < deadline:
+            if self._exited(pid):
+                self._stopping_pid = None
+                self._clear_state_files()
+                break
+            time.sleep(EXTERNAL_STOP_POLL_S)
         return True

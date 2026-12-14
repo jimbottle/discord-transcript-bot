@@ -217,3 +217,107 @@ def test_real_decoy_process_is_not_the_bot(tmp_path):
     finally:
         proc.kill()
         proc.wait()
+
+
+# ── stop() on a bot the dashboard did not start (discord-transcript-bot-vc7) ──
+
+
+def _external(monkeypatch, tmp_path, *, pid, is_bot=True, exited=True):
+    """A BotManager that sees an external bot at `pid`, with the signal and
+    the exit check recorded instead of touching a real process."""
+    health = tmp_path / "health_status.json"
+    state = tmp_path / "bot_state.json"
+    health.write_text('{"phase": "ready"}')
+    state.write_text("{}")
+    monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(health))
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(state))
+    monkeypatch.setattr(bm_mod, "EXTERNAL_STOP_WAIT_S", 0.2)
+    monkeypatch.setattr(bm_mod, "EXTERNAL_STOP_POLL_S", 0.01)
+    bm = BotManager()
+    signals = []
+    monkeypatch.setattr(bm, "_find_bot_pid", lambda health=None: pid)
+    monkeypatch.setattr(bm, "_is_bot", lambda p: is_bot)
+    monkeypatch.setattr(bm, "_signal", lambda p, sig: signals.append((p, sig)))
+    monkeypatch.setattr(bm, "_exited", lambda p: exited)
+    return bm, signals, health, state
+
+
+def test_stop_external_sends_sigint_and_clears_state_files(monkeypatch, tmp_path):
+    import signal
+
+    bm, signals, health, state = _external(monkeypatch, tmp_path, pid=4321)
+    assert bm.stop() is True
+    assert signals == [(4321, signal.SIGINT)]
+    assert not health.exists() and not state.exists()
+    assert bm._stopping_pid is None
+
+
+def test_stop_external_rechecks_the_pid_before_signalling(monkeypatch, tmp_path):
+    """The pid comes from a file and can be reused: no signal unless it is
+    still this project's main.py right before sending."""
+    bm, signals, health, _ = _external(monkeypatch, tmp_path, pid=4321, is_bot=False)
+    assert bm.stop() is False
+    assert signals == []
+    assert health.exists()
+
+
+def test_stop_external_without_health_or_bot_does_nothing(monkeypatch, tmp_path):
+    bm, signals, health, _ = _external(monkeypatch, tmp_path, pid=None)
+    assert bm.stop() is False
+    health.unlink()
+    monkeypatch.setattr(bm, "_find_bot_pid", lambda health=None: 4321)
+    assert bm.stop() is False
+    assert signals == []
+
+
+def test_stop_external_slow_exit_is_stopping_and_never_signalled_twice(
+    monkeypatch, tmp_path
+):
+    """A bot still draining its transcriptions keeps its files, reads as
+    "stopping", and a second Stop does not send another SIGINT (that would
+    cut its cleanup short). Once it is gone, status() forgets it."""
+    bm, signals, health, _ = _external(monkeypatch, tmp_path, pid=4321, exited=False)
+    assert bm.stop() is True
+    assert len(signals) == 1 and health.exists()
+    s = bm.status()
+    assert s["external"] is True and s["stopping"] is True
+    assert bm.stop() is False
+    assert len(signals) == 1
+    # it exits; the pid is no longer found
+    monkeypatch.setattr(bm, "_find_bot_pid", lambda health=None: None)
+    assert bm.status()["status"] == "stopped"
+    assert bm._stopping_pid is None
+
+
+def test_external_status_is_not_stopping_before_stop(monkeypatch):
+    bm = _bm(monkeypatch, pid=4321, health={"phase": "ready"})
+    assert bm.status()["stopping"] is False
+
+
+def test_real_external_bot_stops_on_sigint(tmp_path, monkeypatch):
+    """End to end with a real process named main.py: SIGINT, the wait
+    notices the exit even before the parent reaps it (a zombie), and the
+    state files are removed."""
+    import subprocess
+    import sys
+
+    script = tmp_path / "main.py"
+    script.write_text("import time\ntime.sleep(30)\n")
+    proc = subprocess.Popen([sys.executable, str(script)], cwd=tmp_path)
+    health = tmp_path / "health_status.json"
+    health.write_text('{"phase": "ready"}')
+    monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(health))
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(tmp_path / "bot_state.json"))
+    bm = BotManager()
+    monkeypatch.setattr(bm, "_find_bot_pid", lambda health=None: proc.pid)
+    monkeypatch.setattr(bm, "_is_bot", lambda p: p == proc.pid)
+    try:
+        assert bm._exited(proc.pid) is False
+        assert bm.stop() is True
+        assert not health.exists()
+        # never reaped by stop(): it only signalled a process it did not start
+        assert proc.wait(timeout=5) != 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

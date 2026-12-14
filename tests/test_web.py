@@ -138,6 +138,30 @@ def test_index_renders(client):
     assert b"Dashboard" in r.data
 
 
+def _bot_buttons(page):
+    import re
+
+    return {
+        name: "disabled" in re.search(rf'<button id="btn-bot-{name}"[^>]*>', page)[0]
+        for name in ("start", "stop")
+    }
+
+
+def test_index_lets_you_stop_but_not_start_an_external_bot(client, fake_bot):
+    """discord-transcript-bot-vc7: a bot started with `make start` can be
+    stopped from the dashboard; Start stays off while it runs, and Stop is
+    off again once the SIGINT is sent (status "stopping")."""
+    fake_bot._status = {"status": "ready", "pid": 4321, "external": True}
+    page = client.get("/").get_data(as_text=True)
+    assert _bot_buttons(page) == {"start": True, "stop": False}
+    assert "Stop sends it Ctrl-C" in page
+    fake_bot._status["stopping"] = True
+    page = client.get("/").get_data(as_text=True)
+    assert _bot_buttons(page) == {"start": True, "stop": True}
+    # the poll applies the same rule
+    assert "stopBtn.disabled = !processAlive || !!data.stopping;" in page
+
+
 def test_transcripts_renders(client):
     r = client.get("/transcripts")
     assert r.status_code == 200
