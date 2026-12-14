@@ -13,6 +13,11 @@ name: ci
 
 on:
   pull_request:
+    # edited: a retitled PR re-runs the pr-title check. A re-run of the
+    # failed job would not, because it reuses the original event payload
+    # (the old title). The other jobs run again too, so an edit can never
+    # leave a "skipped" result standing in for a failed test.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
