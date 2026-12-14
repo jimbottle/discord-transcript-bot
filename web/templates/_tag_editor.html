@@ -1,8 +1,11 @@
 {#
   Session-tag editor for one recording. Variables: filename, session
   (session_info dict), tag_choices (from app._tag_choices). Needs
-  static/tag-editor.js on the page.
+  static/tag-editor.js on the page. An id the library no longer has is
+  shown as itself, not as "none" (stale() in _tag_macros.html), so Save
+  keeps it unless another value is picked (discord-transcript-bot-ufm).
 #}
+{% from "_tag_macros.html" import stale %}
 <details class="tag-editor">
     <summary>Edit campaign / game / group</summary>
     <form class="tag-form" data-url="{{ url_for('retag_transcript', filename=filename) }}">
@@ -10,6 +13,7 @@
             <label>Campaign
                 <select name="campaign">
                     <option value="">— none —</option>
+                    {{ stale(session.campaign_id, tag_choices.campaigns) }}
                     {% for c in tag_choices.campaigns %}
                     <option value="{{ c.id }}" data-group="{{ c.group }}" data-game="{{ c.game }}"
                         {% if session.campaign_id == c.id %}selected{% endif %}>{{ c.name }}</option>
@@ -19,6 +23,7 @@
             <label>Game
                 <select name="game">
                     <option value="">— none —</option>
+                    {{ stale(session.game_id, tag_choices.games) }}
                     {% for g in tag_choices.games %}
                     <option value="{{ g.id }}" {% if session.game_id == g.id %}selected{% endif %}>{{ g.name }}</option>
                     {% endfor %}
@@ -27,6 +32,7 @@
             <label>Group
                 <select name="group">
                     <option value="">— none —</option>
+                    {{ stale(session.group_id, tag_choices.groups) }}
                     {% for g in tag_choices.groups %}
                     <option value="{{ g.id }}" {% if session.group_id == g.id %}selected{% endif %}>{{ g.name }}</option>
                     {% endfor %}
