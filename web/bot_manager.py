@@ -12,6 +12,15 @@ VENV_PYTHON = os.path.join(PROJECT_ROOT, "venv", "bin", "python")
 HEALTH_STATUS_FILE = os.path.join(PROJECT_ROOT, ".logs", "health_status.json")
 BOT_STATE_FILE = os.path.join(PROJECT_ROOT, ".logs", "bot_state.json")
 
+# How long stop() waits for the bot it started to exit after SIGINT before
+# killing it. On SIGINT the bot runs stop_and_cleanup, which flushes every
+# buffered speaker and waits up to WhisperSink.DRAIN_TIMEOUT_S (60 s) for the
+# transcriptions in flight; a kill inside that window loses the last
+# utterances (discord-transcript-bot-2r7). A normal stop takes a second or
+# two; only a backlog uses the margin. The dashboard is threaded, so the
+# status poll keeps running while a Stop request waits.
+OWN_STOP_WAIT_S = 90
+
 # How long stop() waits for a bot it did not start to exit after SIGINT.
 # The bot treats SIGINT as KeyboardInterrupt and runs stop_and_cleanup,
 # which can wait up to DRAIN_TIMEOUT_S (60 s) for in-flight transcriptions,
@@ -250,7 +259,7 @@ class BotManager:
             return self._stop_external()
         self._process.send_signal(signal.SIGINT)
         try:
-            self._process.wait(timeout=10)
+            self._process.wait(timeout=OWN_STOP_WAIT_S)
         except subprocess.TimeoutExpired:
             self._process.kill()
         self._process = None

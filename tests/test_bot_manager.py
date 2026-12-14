@@ -353,3 +353,57 @@ def test_real_external_bot_stops_on_sigint(tmp_path, monkeypatch):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+# ── stop() on the bot the dashboard started (discord-transcript-bot-2r7) ──
+
+
+def test_own_stop_waits_out_the_transcription_drain_before_killing(
+    monkeypatch, tmp_path
+):
+    """SIGINT runs the bot's stop_and_cleanup, which waits up to
+    DRAIN_TIMEOUT_S for transcriptions in flight. Stop must not kill it
+    inside that window, or the last utterances are lost."""
+    import signal
+    import subprocess
+
+    from src.sinks.whisper_sink import WhisperSink
+
+    assert bm_mod.OWN_STOP_WAIT_S > WhisperSink.DRAIN_TIMEOUT_S
+
+    class FakeProc:
+        pid = 777
+        killed = False
+
+        def __init__(self, exits):
+            self.exits = exits
+            self.calls = []
+
+        def poll(self):
+            return None
+
+        def send_signal(self, sig):
+            self.calls.append(("signal", sig))
+
+        def wait(self, timeout=None):
+            self.calls.append(("wait", timeout))
+            if not self.exits:
+                raise subprocess.TimeoutExpired("main.py", timeout)
+            return 0
+
+        def kill(self):
+            self.killed = True
+
+    monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(tmp_path / "h.json"))
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(tmp_path / "s.json"))
+    for exits in (True, False):
+        bm = BotManager()
+        bm._process = proc = FakeProc(exits)
+        assert bm.stop() is True
+        assert proc.calls == [
+            ("signal", signal.SIGINT),
+            ("wait", bm_mod.OWN_STOP_WAIT_S),
+        ]
+        # killed only when it outlives the whole wait
+        assert proc.killed is (not exits)
+        assert bm._process is None
