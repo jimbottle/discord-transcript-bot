@@ -1,0 +1,17 @@
+{#
+  Shared by both session-tag editors (_tag_editor.html on the transcript
+  page, _tag_inline.html on the Transcripts list).
+
+  A recording can carry an id the library no longer has (library.yml is
+  edited by hand). stale() emits that id as the selected option, never as
+  "none": the editor then says what the tag really is, and a save that still
+  carries it keeps it instead of quietly clearing it (roborev #7166, #7167).
+  Picking a real value, or "none", for that field fixes it. The option has
+  no data-game/data-group, so tag-editor.js leaves game and group alone when
+  it is chosen again.
+#}
+{% macro stale(current, choices) -%}
+{% if current and current not in choices | map(attribute='id') | list -%}
+<option value="{{ current }}" selected>{{ current }} (not in library)</option>
+{%- endif %}
+{%- endmacro %}

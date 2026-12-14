@@ -138,6 +138,30 @@ def test_index_renders(client):
     assert b"Dashboard" in r.data
 
 
+def _bot_buttons(page):
+    import re
+
+    return {
+        name: "disabled" in re.search(rf'<button id="btn-bot-{name}"[^>]*>', page)[0]
+        for name in ("start", "stop")
+    }
+
+
+def test_index_lets_you_stop_but_not_start_an_external_bot(client, fake_bot):
+    """discord-transcript-bot-vc7: a bot started with `make start` can be
+    stopped from the dashboard; Start stays off while it runs, and Stop is
+    off again once the SIGINT is sent (status "stopping")."""
+    fake_bot._status = {"status": "ready", "pid": 4321, "external": True}
+    page = client.get("/").get_data(as_text=True)
+    assert _bot_buttons(page) == {"start": True, "stop": False}
+    assert "Stop sends it Ctrl-C" in page
+    fake_bot._status["stopping"] = True
+    page = client.get("/").get_data(as_text=True)
+    assert _bot_buttons(page) == {"start": True, "stop": True}
+    # the poll applies the same rule
+    assert "stopBtn.disabled = !processAlive || !!data.stopping;" in page
+
+
 def test_transcripts_renders(client):
     r = client.get("/transcripts")
     assert r.status_code == 200
@@ -1869,6 +1893,50 @@ def test_inline_tag_row_shows_a_tag_the_library_no_longer_has(client, deletable)
     )
     assert r.status_code == 400 and "other-ghost" in r.get_json()["error"]
     assert sessions.read_meta(files[0]).campaign == "ghost-campaign"
+
+
+def test_transcript_page_editor_shows_a_tag_the_library_no_longer_has(
+    client, deletable
+):
+    """discord-transcript-bot-ufm: the transcript page's own editor had no
+    option for a stale id, so it showed "— none —" and Save posted an empty
+    value that cleared the tag. It now shows the id, like the list's row, and
+    the save it sends (the selected values) keeps it."""
+    from src import sessions
+
+    tdir, _, files = deletable
+    meta = sessions.read_meta(files[0])
+    meta.campaign, meta.game, meta.group = "ghost-campaign", "old-game", "gone-group"
+    sessions.write_meta(files[0], meta)
+    page = client.get(f"/transcripts/{files[0].name}").get_data(as_text=True)
+    editor = page[page.index('class="tag-form"') :]
+    for stale in ("ghost-campaign", "old-game", "gone-group"):
+        assert (
+            f'<option value="{stale}" selected>{stale} (not in library)</option>'
+            in editor
+        )
+    # the editor's only selected options are the stale ones, so Save posts them
+    assert editor.count(" selected>") == 3
+    r = client.post(
+        f"/transcripts/{files[0].name}/tag",
+        json={
+            "campaign": "ghost-campaign",
+            "game": "old-game",
+            "group": "gone-group",
+            "whole_session": False,
+        },
+        headers=_XHR,
+    )
+    assert r.status_code == 200, r.get_json()
+    after = sessions.read_meta(files[0])
+    assert (after.campaign, after.game, after.group) == (
+        "ghost-campaign",
+        "old-game",
+        "gone-group",
+    )
+    # a recording with nothing stale gets no such option
+    other = client.get(f"/transcripts/{files[1].name}").get_data(as_text=True)
+    assert "(not in library)" not in other
 
 
 def test_inline_tag_row_clears_one_stale_tag_beside_another(client, deletable):

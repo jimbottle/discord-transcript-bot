@@ -7,6 +7,12 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    # Conventional Commit titles for the pr-title check: "ci(deps): bump ...".
+    # A single-package update still overruns the 60-character subject limit;
+    # retitle that PR (ci.yml re-runs on edited).
+    commit-message:
+      prefix: ci
+      include: scope
   - package-ecosystem: uv
     directory: /
     schedule:
@@ -14,3 +20,7 @@ updates:
     groups:
       deps:
         patterns: ["*"]
+    # "build(deps): bump the deps group with N updates"
+    commit-message:
+      prefix: build
+      include: scope

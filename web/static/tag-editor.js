@@ -33,11 +33,13 @@
         return e instanceof TypeError ? "Couldn't reach the dashboard: " + e : e.message;
     }
 
-    // Choosing a campaign fills in its game and group.
+    // Choosing a campaign fills in its game and group. An id the library no
+    // longer has (templates/_tag_macros.html) carries no data-game, so
+    // choosing it again leaves game and group as they are.
     function fillFromCampaign(form) {
         const el = form.elements;
         const opt = el.campaign.selectedOptions[0];
-        if (opt && opt.value) {
+        if (opt && opt.value && opt.dataset.game !== undefined) {
             el.game.value = opt.dataset.game || "";
             el.group.value = opt.dataset.group || "";
         }
