@@ -9,7 +9,7 @@ requires-python = ">=3.10"
 # Runtime dependencies mirror requirements.txt, which the Dockerfile still
 # installs from; keep the two in step until the image moves to uv.
 dependencies = [
-    "py-cord[voice] @ git+https://github.com/Pycord-Development/pycord@fix/voice-rec-2",
+    "py-cord[voice] @ git+https://github.com/Pycord-Development/pycord@a61fdc9bb986df4143a7819693ac56936bb968ef",
     "python-dotenv",
     "pyyaml",
     "faster_whisper",

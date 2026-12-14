@@ -12,7 +12,26 @@ This bot depends on **voice receive** — recording audio from users via pycord'
 
 ## Upstream Tracking
 
-*Last updated: 2026-05-18*
+*Last updated: 2026-12-14*
+
+### 2026-12-14 recheck: #3159 merged, branch deleted, pinned by SHA
+
+PR #3159 **merged into master on 2026-12-07** (milestone 2.9.0rc1, merge
+commit `9f7dd16`). No release contains it yet: the latest is 2.8.1
+(2026-07-25). The branch `fix/voice-rec-2` was deleted on merge, so
+`py-cord @ git+...@fix/voice-rec-2` now fails with "couldn't find remote ref",
+which broke the Docker build and any fresh install.
+
+**Action taken:** `requirements.txt`, `pyproject.toml` and `uv.lock` pin commit
+`a61fdc9bb986df4143a7819693ac56936bb968ef`, the branch commit the bot's
+`./venv` has run since 2026-05-12, through every live session. It is an
+ancestor of the PR's final head, so GitHub still serves it by SHA.
+
+**Next checkpoint:** move to 2.9.0 when it ships (or to master `9f7dd16`
+before then), with a live `/connect` + `/scribe` check, since #3159 changed
+the voice internals after our commit. Keep `src/bot/pycord_patches.py`: the
+merged `UDPKeepAlive.run` fixed `delay` (5.0 seconds now) but still
+`continue`s straight after a failed send.
 
 ### 2026-05-18 recheck — Pycord 2.8.0 released, still does NOT unblock us
 
@@ -121,7 +140,7 @@ Update `requirements.txt` to pin the new version.
 Test that the bot can `/connect` to a voice channel without 4017 errors. DAVE send is available in v2.8.0rc1: `pip install py-cord==2.8.0rc1`.
 
 ### Step 3: Verify voice receive / recording
-Test that `/scribe` produces transcriptions. This depends on PR #3159 being merged and released. To test early, install from the `fix/voice-rec-2` branch: `pip install git+https://github.com/Pycord-Development/pycord@fix/voice-rec-2`. Key areas to check:
+Test that `/scribe` produces transcriptions. This depends on PR #3159 being merged and released. To test early, install the pinned commit (the `fix/voice-rec-2` branch itself was deleted on merge): `pip install git+https://github.com/Pycord-Development/pycord@a61fdc9bb986df4143a7819693ac56936bb968ef`. Key areas to check:
 - `WhisperSink.write()` receives decrypted audio bytes (src/sinks/whisper_sink.py)
 - Audio data decodes properly through opus (no `OpusError: corrupted stream`)
 - Transcription output matches pre-DAVE quality
