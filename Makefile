@@ -1,6 +1,10 @@
 # Secrets come from 1Password when op.env exists (op:// references resolved
 # by `op run` at launch); otherwise the bot falls back to the literal .env.
-RUN = $(shell [ -f op.env ] && echo "op run --env-file=$(CURDIR)/op.env --")
+# --account pins the account that holds them: with several signed in, op
+# otherwise picks whichever it defaults to and fails with "isn't a vault in
+# this account". Set OP_ACCOUNT to use another one.
+OP_ACCOUNT ?= my.1password.com
+RUN = $(shell [ -f op.env ] && echo "op run --account $(OP_ACCOUNT) --env-file=$(CURDIR)/op.env --")
 
 # Every target is a command, not a file; without this `make web` says
 # "`web' is up to date" because the web/ directory exists.
