@@ -435,7 +435,10 @@ def header_text(lib, meta: Optional[SessionMeta], recordings: int = 1) -> str:
 # "[8:26 PM] Player (Character) [254468368969629697]: text": the Discord id
 # is noise to a model and, measured on the 2026-10-20 session, 44% of a
 # line's tokens (12,000 characters: 5,805 tokens with ids, 3,225 without).
-_SPEAKER_ID = re.compile(r"^(\[[^\]\n]+\] [^\n]*?\([^)\n]*\)) \[\d+\]:", re.M)
+# The character may hold one level of brackets (discord-transcript-bot-dsq).
+_SPEAKER_ID = re.compile(
+    r"^(\[[^\]\n]+\] [^\n]*?\((?:[^()\n]|\([^()\n]*\))*\)) \[\d+\]:", re.M
+)
 
 
 def model_text(transcript: str) -> str:

@@ -406,6 +406,12 @@ def test_model_text_drops_discord_ids_and_uses_12_hour_times():
     )
 
 
+def test_model_text_drops_the_id_when_a_name_has_brackets():
+    # discord-transcript-bot-dsq: a character name with its own brackets.
+    t = "[21:12:05] Cody (Ed (D. Biggs Bizznuts)) [421900550829768715]: Hoy.\n"
+    assert sessions.model_text(t) == "[9:12 PM] Cody (Ed (D. Biggs Bizznuts)): Hoy.\n"
+
+
 # ── earlier sessions (discord-transcript-bot-ij0) ─────────────────────
 
 

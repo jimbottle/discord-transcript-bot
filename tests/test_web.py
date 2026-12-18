@@ -224,6 +224,31 @@ def test_parse_transcript_line_text_with_brackets_and_colons():
     assert e["text"] == "see [note]: it's 3:00 sharp"
 
 
+def test_parse_transcript_line_character_name_with_brackets():
+    # A roster name can carry its own brackets ("Ed (D. Biggs Bizznuts)"),
+    # discord-transcript-bot-dsq.
+    line = (
+        "[19:00:11] Cody (Ed (D. Biggs Bizznuts)) [421900550829768715]: "
+        "(quietly) hi [aside]: ok"
+    )
+    e = transcript_service.parse_transcript_line(line)
+    assert e == {
+        "time": "19:00:11",
+        "player": "Cody",
+        "character": "Ed (D. Biggs Bizznuts)",
+        "user_id": "421900550829768715",
+        "text": "(quietly) hi [aside]: ok",
+    }
+
+
+def test_parse_transcript_line_player_name_with_brackets():
+    # Lines written before the 2026-12-17 roster fix had that name first.
+    line = "[20:04:27] Ed (D. Biggs Bizznuts) (Cody) [421900550829768715]: hi"
+    e = transcript_service.parse_transcript_line(line)
+    assert (e["player"], e["character"]) == ("Ed (D. Biggs Bizznuts)", "Cody")
+    assert e["text"] == "hi"
+
+
 def test_get_live_session_shape():
     data = transcript_service.get_live_session()
     assert set(data) >= {"filename", "entries", "modified", "age_seconds", "live"}
