@@ -2,10 +2,16 @@
 
 The keep-alive thread on the pinned fix/voice-rec-2 branch retries a
 failed UDP send with no delay — thousands of iterations a second — and
-logs it only at DEBUG. The patch must (1) bound the retry rate, (2) keep
-upstream semantics otherwise, (3) refuse to install if upstream changes."""
+logs it only at DEBUG. On macOS every send fails: it calls sendto() with an
+address on a socket that is already connected, which BSD sockets refuse
+(EISCONN). The patch must (1) send on the connected socket, (2) bound the
+retry rate, (3) keep upstream semantics otherwise, (4) refuse to install
+if upstream changes."""
 
+import errno
 import logging
+import socket
+import sys
 import time
 from unittest.mock import MagicMock
 
@@ -36,14 +42,15 @@ def _failing_client():
     client = MagicMock()
     client.wait_until_connected.return_value = True
     client.is_connected.return_value = True
-    client._connection.socket.sendto.side_effect = OSError(
-        49, "Can't assign requested address"
-    )
+    failure = OSError(49, "Can't assign requested address")
+    client._connection.socket.sendto.side_effect = failure  # upstream
+    client._connection.socket.send.side_effect = failure  # patched
     return client
 
 
 def _iterations(client):
-    return client._connection.socket.sendto.call_count
+    sock = client._connection.socket
+    return sock.sendto.call_count + sock.send.call_count
 
 
 def _wait_for(predicate, timeout=5.0):
@@ -140,6 +147,52 @@ def test_patched_loop_exits_when_connection_is_gone(pristine_keepalive, monkeypa
     ka.join(2)
     assert not ka.is_alive(), "upstream semantics: break once disconnected"
     assert _iterations(client) == 1
+
+
+@pytest.fixture
+def connected_udp():
+    """A receiver plus a sender socket connected to it, as Pycord's voice
+    gateway leaves the voice socket (loop.sock_connect in ready())."""
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("127.0.0.1", 0))
+    rx.settimeout(2)
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    tx.connect(rx.getsockname())
+    yield rx, tx
+    rx.close()
+    tx.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="BSD socket behaviour")
+def test_macos_refuses_sendto_on_a_connected_udp_socket(connected_udp):
+    """The root cause of discord-transcript-bot-309: upstream's keep-alive
+    send can never succeed on a Mac."""
+    rx, tx = connected_udp
+    with pytest.raises(OSError) as e:
+        tx.sendto(b"\0" * 8, rx.getsockname())
+    assert e.value.errno == errno.EISCONN
+
+
+def test_patched_loop_sends_on_a_real_connected_socket(
+    pristine_keepalive, connected_udp, caplog
+):
+    rx, tx = connected_udp
+    assert pycord_patches.patch_udp_keepalive_backoff()
+    client = MagicMock()
+    client.wait_until_connected.return_value = True
+    client.is_connected.return_value = True
+    client._connection.socket = tx
+    client._connection.endpoint_ip, client._connection.voice_port = rx.getsockname()
+    ka = pristine_keepalive(client)
+    with caplog.at_level(logging.WARNING, logger="src.bot.pycord_patches"):
+        ka.start()
+        try:
+            assert rx.recv(16) == (0).to_bytes(8, "big"), "the keep-alive arrives"
+        finally:
+            ka.stop()
+            ka.join(2)
+    assert ka.counter == 1
+    assert not [r for r in caplog.records if "keep-alive send failed" in r.message]
 
 
 def test_patch_refuses_when_upstream_shape_changes(
