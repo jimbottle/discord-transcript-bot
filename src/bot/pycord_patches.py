@@ -17,6 +17,14 @@ logger = logging.getLogger(__name__)
 # How long the keep-alive thread waits after a failed send before trying
 # again. Upstream `continue`s immediately, which is a 100%-core spin for as
 # long as the failure persists.
+#
+# Why it failed at all (confirmed 2026-12-17): Pycord's voice gateway
+# `sock_connect`s the UDP socket to the voice server, and the keep-alive
+# then calls `sendto(packet, (ip, port))`. On macOS (BSD sockets) sendto
+# with an address on a connected UDP socket fails with EISCONN, every
+# time; Linux accepts it. So on a Mac the keep-alive never sent a packet
+# and the unpatched loop spun a core. The patch sends with `send()`, which
+# a connected socket accepts on every platform.
 KEEPALIVE_FAILURE_BACKOFF_S = 1.0
 # Log every Nth consecutive failure after the first, so a persistent fault
 # stays visible without flooding.
@@ -51,9 +59,10 @@ def _keepalive_run(self):  # mirrors discord.voice.receive.reader.UDPKeepAlive.r
             continue
 
         try:
-            vc._connection.socket.sendto(
-                packet, (vc._connection.endpoint_ip, vc._connection.voice_port)
-            )
+            # Upstream: socket.sendto(packet, (endpoint_ip, voice_port)), which
+            # macOS refuses on this connected socket (EISCONN). send() goes to
+            # the address the socket is connected to: the same voice server.
+            vc._connection.socket.send(packet)
         except Exception as exc:  # noqa: BLE001 - upstream catches Exception too
             failures += 1
             if failures == 1 or failures % _LOG_EVERY == 0:
@@ -71,8 +80,8 @@ def _keepalive_run(self):  # mirrors discord.voice.receive.reader.UDPKeepAlive.r
             vc.wait_until_connected()
             if not vc.is_connected():
                 break
-            # The one behavioural change: upstream `continue`s here with no
-            # delay. Wait on the end event so /stop still exits promptly.
+            # Upstream `continue`s here with no delay. Wait on the end event
+            # so /stop still exits promptly.
             if self._end_thread.wait(KEEPALIVE_FAILURE_BACKOFF_S):
                 break
         else:
@@ -90,8 +99,9 @@ def _keepalive_run(self):  # mirrors discord.voice.receive.reader.UDPKeepAlive.r
 
 
 def patch_udp_keepalive_backoff() -> bool:
-    """Install the backoff on ``UDPKeepAlive.run``. Returns True when the
-    patch is (already) in place, False when skipped."""
+    """Replace ``UDPKeepAlive.run``: send on the connected socket and back
+    off after a failed send. Returns True when the patch is (already) in
+    place, False when skipped."""
     try:
         from discord.voice.receive import reader as _reader
     except Exception as e:  # noqa: BLE001 - not this Pycord
@@ -123,8 +133,8 @@ def patch_udp_keepalive_backoff() -> bool:
     cls.run = _keepalive_run
     cls._volo_backoff_patched = True
     logger.info(
-        "Patched Pycord UDPKeepAlive.run: %.1fs backoff on send failure "
-        "(discord-transcript-bot-309)",
+        "Patched Pycord UDPKeepAlive.run: sends on the connected socket, "
+        "%.1fs backoff on send failure (discord-transcript-bot-309)",
         KEEPALIVE_FAILURE_BACKOFF_S,
     )
     return True
