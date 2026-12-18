@@ -76,6 +76,18 @@ def test_scrub_txt_dry_run_reports_without_writing(tmp_path):
     assert not (tmp_path / "session.txt.bak").exists()  # no backup in dry-run
 
 
+def test_scrub_txt_reads_a_character_name_with_brackets(tmp_path):
+    # discord-transcript-bot-dsq: without this the line doesn't match and
+    # an artifact on it survives the scrub.
+    f = tmp_path / "session.txt"
+    f.write_text(
+        "[22:20:15] Cody (Ed (D. Biggs Bizznuts)) [77]: Thanks for watching!\n",
+        encoding="utf-8",
+    )
+    removed = scrub.scrub_txt(str(f), _NAMES, apply=False)
+    assert len(removed) == 1
+
+
 def test_scrub_log_filters_json_rows(tmp_path):
     f = tmp_path / "day.log"
     f.write_text(

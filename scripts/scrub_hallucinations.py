@@ -52,8 +52,11 @@ _HALLUCINATION_PHRASES = {
 _ECHO_FILLERS = {"says", "said", "say", "speaking", "speaks"}
 
 # Per-line transcript format: [HH:MM:SS] Player (Character) [user_id]: text
+# Same pattern as src/transcript_lines._LINE_RE (the character may hold one
+# level of brackets, discord-transcript-bot-dsq); keep the two in step.
 _LINE_RE = re.compile(
-    r"^\[(\d{2}:\d{2}:\d{2})\]\s+(.*?)\s+\(([^)]*)\)\s+\[([^\]]+)\]:\s?(.*)$"
+    r"^\[(\d{2}:\d{2}:\d{2})\]\s+(.*?)\s+\(((?:[^()]|\([^()]*\))*)\)"
+    r"\s+\[([^\]]+)\]:\s?(.*)$"
 )
 
 

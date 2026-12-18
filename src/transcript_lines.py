@@ -9,8 +9,11 @@ import re
 
 # Per-utterance line written by WhisperSink.write_transcription_log:
 #   [HH:MM:SS] Player (Character) [user_id]: text
+# The character may hold one level of brackets of its own, as in
+# "Cody (Ed (D. Biggs Bizznuts))" (discord-transcript-bot-dsq).
 _LINE_RE = re.compile(
-    r"^\[(\d{2}:\d{2}:\d{2})\]\s+(.*?)\s+\(([^)]*)\)\s+\[([^\]]+)\]:\s?(.*)$"
+    r"^\[(\d{2}:\d{2}:\d{2})\]\s+(.*?)\s+\(((?:[^()]|\([^()]*\))*)\)"
+    r"\s+\[([^\]]+)\]:\s?(.*)$"
 )
 
 
