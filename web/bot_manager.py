@@ -200,7 +200,12 @@ class BotManager:
                 # The bot we signalled is gone. Asked of the process itself,
                 # not of _find_bot_pid, so a failed lookup cannot clear it
                 # and let Stop send a second SIGINT.
-                self._stopping_pid = None
+                gone, self._stopping_pid = self._stopping_pid, None
+                # It outlived stop()'s wait, so its files still name it
+                # (discord-transcript-bot-jyd). Clear them, unless a bot
+                # started since has written its own.
+                if (self._read_health() or {}).get("pid") in (None, gone):
+                    self._clear_state_files()
             health = self._read_health()
             pid = self._find_bot_pid(health) if health is not None else None
             if pid is not None:

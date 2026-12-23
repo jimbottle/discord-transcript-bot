@@ -287,10 +287,24 @@ def test_stop_external_slow_exit_is_stopping_and_never_signalled_twice(
     monkeypatch.setattr(bm, "_find_bot_pid", lambda health=None: None)
     assert bm.status()["status"] == "stopped"
     assert bm.stop() is False and len(signals) == 1
-    # once the process has exited, status() forgets it
+    # once the process has exited, status() forgets it and clears the
+    # files that still name it (jyd)
     monkeypatch.setattr(bm, "_exited", lambda p: True)
     bm.status()
     assert bm._stopping_pid is None
+    assert not health.exists()
+
+
+def test_a_late_exit_keeps_the_files_of_a_bot_started_since(monkeypatch, tmp_path):
+    bm, signals, health, state = _external(
+        monkeypatch, tmp_path, pid=4321, exited=False
+    )
+    assert bm.stop() is True
+    health.write_text('{"phase": "ready", "pid": 5555}')  # a new `make start`
+    monkeypatch.setattr(bm, "_exited", lambda p: True)
+    bm.status()
+    assert bm._stopping_pid is None
+    assert health.exists() and state.exists()
 
 
 def test_stop_external_concurrent_requests_signal_once(monkeypatch, tmp_path):

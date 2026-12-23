@@ -766,30 +766,41 @@ class VoloBot(discord.Bot):
         return True
 
     async def stop_and_cleanup(self):
-        """Process shutdown: leave every voice channel, then drain and
-        close every sink. Never raises; a failure is logged and the rest of
-        the teardown still runs."""
+        """Process shutdown: stop every recording and drain and close its
+        sink, then leave every voice channel. Never raises; a failure is
+        logged and the rest of the teardown still runs.
+
+        Drain first, leave second, the order /disconnect uses
+        (discord-transcript-bot-jyd). Leaving voice first fired
+        on_voice_state_update, whose sink teardown ran in a thread nobody
+        awaited: "Shutdown cleanup finished" was logged with transcriptions
+        still in flight, and they reached the file only because Python
+        joins executor threads at exit."""
         try:
             # Stop the liveness heartbeat so it doesn't rewrite state mid-
             # teardown or outlive the shutdown.
             if self._heartbeat_task is not None:
                 self._heartbeat_task.cancel()
-            # Leave voice first so Discord shows the bot gone straight away.
+            for guild_id in list(self.guild_whisper_sinks):
+                self.guild_is_recording[guild_id] = False
+                vc = getattr(self.guild_to_helper.get(guild_id), "vc", None)
+                # On the loop thread: Pycord's stop schedules a task (see
+                # end_recording_session).
+                try:
+                    if vc is not None and vc.is_recording():
+                        vc.stop_recording()
+                except Exception as e:  # noqa: BLE001 - teardown continues
+                    logger.debug(f"Shutdown: stop_recording for {guild_id}: {e}")
+                # Joins the voice thread (which flushes every buffered
+                # speaker), waits up to DRAIN_TIMEOUT_S for the in-flight
+                # transcriptions, then closes the file; off the loop.
+                await asyncio.to_thread(self._close_and_clean_sink_for_guild, guild_id)
+                logger.debug(f"Sink for guild {guild_id} closed at shutdown.")
             for vc in list(self.voice_clients):
                 try:
                     await vc.disconnect(force=True)
                 except Exception:  # noqa: BLE001 - best effort on the way out
                     pass
-            # stop_voice_thread() BEFORE close(): the join drains an in-flight
-            # transcription while the file is still writable (running False,
-            # _closed False). close() then sets _closed and finalizes.
-            # Reversing this drops the last transcription on the shutdown
-            # path — roborev #791.
-            for guild_id, sink in list(self.guild_whisper_sinks.items()):
-                sink.stop_voice_thread()
-                sink.close()
-                logger.debug(f"Sink for guild {guild_id} closed at shutdown.")
-            self.guild_whisper_sinks.clear()
             self.guild_to_helper.clear()
         except Exception as e:  # noqa: BLE001
             logger.error(f"Shutdown cleanup hit an error: {e}")
