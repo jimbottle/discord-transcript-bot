@@ -964,7 +964,7 @@ def test_ask_covers_every_recording_of_the_session(
     assert r.status_code == 200
     assert r.get_json()["recordings"] == 2
     assert "before the restart" in seen["transcript"]
-    assert "--- recording restarted at 8:15 PM ---" in seen["transcript"]
+    assert "--- recording resumed at 8:15 PM ---" in seen["transcript"]
     assert seen["header"].startswith(
         "SESSION: Game: Cyberpunk RED · Campaign: Return to Night City"
     )

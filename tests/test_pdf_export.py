@@ -13,7 +13,7 @@ def test_pdf_builds_from_parsed_lines_and_escapes_markup(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     entries = parse_transcript_text(
         "[19:40:00] Jim (Rook) [1]: I roll <3 & pray\n"
-        "--- recording restarted at 20:15:26 ---\n"
+        "--- recording resumed at 20:15:26 ---\n"
         "[20:16:00] Noah (Noah) [2]: <b>bold</b>?\n"
     )
     path = asyncio.run(pg.pdf_generator(entries))

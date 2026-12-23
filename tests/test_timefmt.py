@@ -32,11 +32,11 @@ def test_when():
 def test_for_model_rewrites_line_stamps_and_restart_markers_only():
     t = (
         "[19:40:00] Noah (GM) [1]: we start at 20:00 sharp\n"
-        "--- recording restarted at 20:15:26 ---\n"
+        "--- recording resumed at 20:15:26 ---\n"
         "[20:16:03] A (B) [2]: ok\n"
     )
     assert timefmt.for_model(t) == (
         "[7:40 PM] Noah (GM) [1]: we start at 20:00 sharp\n"
-        "--- recording restarted at 8:15 PM ---\n"
+        "--- recording resumed at 8:15 PM ---\n"
         "[8:16 PM] A (B) [2]: ok\n"
     )

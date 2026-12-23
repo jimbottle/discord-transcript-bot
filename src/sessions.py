@@ -26,7 +26,16 @@ logger = logging.getLogger(__name__)
 
 SCHEMA = 1
 _STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})$")
-RESTART_MARK = "--- recording restarted at {time} ---"
+# Between two recordings of one session. Neutral on purpose: a planned /stop
+# and /scribe session_id, a break at the table and a crash all look the same,
+# and "restarted" made summaries report a crash (discord-transcript-bot-3ob).
+RESTART_MARK = "--- recording resumed at {time} ---"
+# The header's explanation of that line, for every model call.
+BREAK_NOTE = (
+    "a '--- recording resumed at ---' line marks where the recording stopped "
+    "and started again (a break, a /stop or a restart), not something that "
+    "happened in the game"
+)
 
 
 def cutoff_hour() -> int:
@@ -338,7 +347,8 @@ def latest_for_guild(guild_id, transcripts_dir) -> Optional[Path]:
 
 
 def join(files) -> str:
-    """Recordings joined oldest first with a restart marker between them."""
+    """Recordings joined oldest first with a ``RESTART_MARK`` line between
+    them."""
     parts = []
     for i, f in enumerate(files):
         try:
@@ -360,7 +370,7 @@ def join(files) -> str:
 
 def session_transcript(transcript_path):
     """``(text, meta, files)``: all of a session's recordings joined in
-    order with a restart marker between them. ``meta`` is the target
+    order with a ``RESTART_MARK`` line between them. ``meta`` is the target
     file's tag (None when untagged)."""
     files = session_files(transcript_path)
     return join(files), read_meta(transcript_path), files
@@ -422,9 +432,7 @@ def header_text(lib, meta: Optional[SessionMeta], recordings: int = 1) -> str:
         bits.append(f"Group: {d['group']}" + (f" (GM: {d['gm']})" if d["gm"] else ""))
     bits.append(f"Session: {d['session_day']}")
     if recordings > 1:
-        bits.append(
-            f"{recordings} recordings joined (the bot was restarted mid-session)"
-        )
+        bits.append(f"{recordings} recordings joined; {BREAK_NOTE}")
     line = "SESSION: " + " · ".join(bits)
     game = lib.games.get(meta.game) if meta.game else None
     if game and game.voice:

@@ -409,6 +409,20 @@ def test_the_summary_rules_forbid_nudges_and_analysis():
     assert "SUMMARY RULES" in recaps.QUESTION
 
 
+def test_a_break_in_the_recording_is_not_a_story_event():
+    """A /stop then /scribe session_id joined two recordings, and the summary
+    said the bot crashed (3ob). The joined text marks the break neutrally,
+    the header explains the line, and the rules keep it out of the story."""
+    from src import sessions
+
+    mark = sessions.RESTART_MARK.format(time="20:15:26")
+    assert "restarted" not in mark and "resumed" in mark
+    assert "--- recording resumed at ---" in sessions.BREAK_NOTE
+    assert "not something that happened in the game" in sessions.BREAK_NOTE
+    assert "--- recording resumed at ---" in recaps.SUMMARY_RULES
+    assert "never mention a break, a restart or the bot" in recaps.SUMMARY_RULES
+
+
 def test_the_prompts_ask_for_rewards_even_when_announced_out_of_character():
     """Owner's direction (2026-12-22, discord-transcript-bot-9zp): XP/IP,
     money and items that went to the players are always passed on, in the
