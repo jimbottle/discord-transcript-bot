@@ -50,6 +50,11 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          # The version the bot runs (./venv, Dockerfile python:3.10) and the
+          # requires-python floor, not .python-version's 3.12: code that needs
+          # 3.11+ must fail here, not at import on game night
+          # (discord-transcript-bot-acp). Sets UV_PYTHON for later steps.
+          python-version: "3.10"
       - run: uv sync --frozen
       - name: Unit tests (integration tests auto-skip without credentials)
         run: uv run pytest -q -m "not integration"
