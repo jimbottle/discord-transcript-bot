@@ -519,6 +519,13 @@ def test_env_flag_parsing():
         ("We go in, we go in, we go in, we go in", ""),
         # one word before the loop is as likely noise as speech
         ("Gosh race race race race", ""),
+        # real loops run to the token limit, far past four repeats: the
+        # loop's own first words are not speech (roborev #8897)
+        (" ".join(["race"] * 20), ""),
+        ("Gosh " + " ".join(["race"] * 20), ""),
+        (" ".join(["a b"] * 10), ""),
+        (" ".join(["Thank you."] * 12), ""),
+        ("Oh, wait " + " ".join(["race"] * 50), "Oh, wait"),
         # repeats that stop before the end are speech, not a loop
         ("I said no no no no that is wrong", ""),
         ("hello world", ""),

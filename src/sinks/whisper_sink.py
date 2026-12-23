@@ -229,7 +229,9 @@ def text_before_loop(text: str) -> str:
     mid-word."""
     words = text.split()
     keys = [_loop_word(w) for w in words]
-    for start in range(LOOP_MIN_KEPT_WORDS, len(words)):
+    # Where the loop begins is the EARLIEST start whose rest is all repeats:
+    # any later start inside a loop also looks like one (roborev #8897).
+    for start in range(len(words)):
         rest = keys[start:]
         for size in range(1, LOOP_MAX_UNIT_WORDS + 1):
             if len(rest) < size * LOOP_MIN_REPEATS:
@@ -241,6 +243,8 @@ def text_before_loop(text: str) -> str:
             if all(k == unit[i % size] for i, k in enumerate(body)) and unit[
                 len(body) % size
             ].startswith(last):
+                if start < LOOP_MIN_KEPT_WORDS:
+                    return ""
                 return " ".join(words[:start])
     return ""
 
