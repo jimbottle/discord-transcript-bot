@@ -88,6 +88,21 @@ def _sample_cpu_pct(obj):
     return pct
 
 
+def _drain_and_close(sink, guild_id: int):
+    """Stop a sink's voice thread (draining its transcriptions), then
+    close it; each step guarded. The caller has already taken it out of
+    ``guild_whisper_sinks``."""
+    logger.debug(f"Tearing down the sink for guild {guild_id}.")
+    for label, step in (
+        ("stop_voice_thread", sink.stop_voice_thread),
+        ("close", sink.close),
+    ):
+        try:
+            step()
+        except Exception as e:  # noqa: BLE001 - teardown continues
+            logger.error(f"Sink {label} failed for guild {guild_id}: {e}")
+
+
 class VoloBot(discord.Bot):
     """The Discord client plus everything tracked per guild.
 
@@ -432,15 +447,7 @@ class VoloBot(discord.Bot):
         sink: Optional[WhisperSink] = self.guild_whisper_sinks.pop(guild_id, None)
         if sink is None:
             return
-        logger.debug(f"Tearing down the sink for guild {guild_id}.")
-        for label, step in (
-            ("stop_voice_thread", sink.stop_voice_thread),
-            ("close", sink.close),
-        ):
-            try:
-                step()
-            except Exception as e:  # noqa: BLE001 - teardown continues
-                logger.error(f"Sink {label} failed for guild {guild_id}: {e}")
+        _drain_and_close(sink, guild_id)
 
     def start_recording(self, ctx: discord.context.ApplicationContext) -> bool:
         """Begin transcribing the guild's voice channel.
@@ -783,6 +790,11 @@ class VoloBot(discord.Bot):
                 self._heartbeat_task.cancel()
             for guild_id in list(self.guild_whisper_sinks):
                 self.guild_is_recording[guild_id] = False
+                # Taken out of the registry before the recorder stops:
+                # Pycord then schedules recorder_stopped, which tears down
+                # whatever sink is still registered, in a thread this
+                # shutdown would not await (roborev #8899).
+                sink = self.guild_whisper_sinks.pop(guild_id, None)
                 vc = getattr(self.guild_to_helper.get(guild_id), "vc", None)
                 # On the loop thread: Pycord's stop schedules a task (see
                 # end_recording_session).
@@ -791,10 +803,12 @@ class VoloBot(discord.Bot):
                         vc.stop_recording()
                 except Exception as e:  # noqa: BLE001 - teardown continues
                     logger.debug(f"Shutdown: stop_recording for {guild_id}: {e}")
+                if sink is None:
+                    continue
                 # Joins the voice thread (which flushes every buffered
                 # speaker), waits up to DRAIN_TIMEOUT_S for the in-flight
                 # transcriptions, then closes the file; off the loop.
-                await asyncio.to_thread(self._close_and_clean_sink_for_guild, guild_id)
+                await asyncio.to_thread(_drain_and_close, sink, guild_id)
                 logger.debug(f"Sink for guild {guild_id} closed at shutdown.")
             for vc in list(self.voice_clients):
                 try:

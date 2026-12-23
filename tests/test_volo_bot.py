@@ -669,7 +669,14 @@ def test_shutdown_drains_every_sink_before_leaving_voice(caplog):
             return True
 
         def stop_recording(self):
-            events.append("stop_recording")
+            # Pycord then schedules recorder_stopped, which tears down
+            # whatever sink is still registered: shutdown must have taken
+            # it first, or that unawaited teardown races its own (8899).
+            events.append(
+                "stop_recording, sink registered"
+                if 7 in fake.guild_whisper_sinks
+                else "stop_recording"
+            )
 
         async def disconnect(self, force=False):
             events.append("disconnect")
@@ -681,9 +688,6 @@ def test_shutdown_drains_every_sink_before_leaving_voice(caplog):
         guild_to_helper={7: SimpleNamespace(vc=vc)},
         guild_is_recording={7: True},
         voice_clients=[vc],
-    )
-    fake._close_and_clean_sink_for_guild = lambda gid: (
-        VoloBot._close_and_clean_sink_for_guild(fake, gid)
     )
     with caplog.at_level(logging.INFO, logger=vb_mod.logger.name):
         asyncio.run(VoloBot.stop_and_cleanup(fake))
