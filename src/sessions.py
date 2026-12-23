@@ -30,7 +30,8 @@ _STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})$")
 # and /scribe session_id, a break at the table and a crash all look the same,
 # and "restarted" made summaries report a crash (discord-transcript-bot-3ob).
 RESTART_MARK = "--- recording resumed at {time} ---"
-# The header's explanation of that line, for every model call.
+# The header's explanation of that line, for the answering model only (its
+# own header line, which the GM check does not read).
 BREAK_NOTE = (
     "a '--- recording resumed at ---' line marks where the recording stopped "
     "and started again (a break, a /stop or a restart), not something that "
@@ -432,8 +433,14 @@ def header_text(lib, meta: Optional[SessionMeta], recordings: int = 1) -> str:
         bits.append(f"Group: {d['group']}" + (f" (GM: {d['gm']})" if d["gm"] else ""))
     bits.append(f"Session: {d['session_day']}")
     if recordings > 1:
-        bits.append(f"{recordings} recordings joined; {BREAK_NOTE}")
+        bits.append(f"{recordings} recordings joined")
     line = "SESSION: " + " · ".join(bits)
+    if recordings > 1:
+        # On its own line, never in the SESSION line: the GM check reads only
+        # the first line, and with this note in it the classifier took the
+        # fixed summary question for a request about a transcript it could
+        # not see and blocked it, 5 runs of 5 (live check, 2026-12-23).
+        line += "\nRECORDING: " + BREAK_NOTE[0].upper() + BREAK_NOTE[1:] + "."
     game = lib.games.get(meta.game) if meta.game else None
     if game and game.voice:
         line += "\nSTYLE: " + game.voice
