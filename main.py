@@ -512,13 +512,18 @@ if __name__ == "__main__":
 
     @bot.slash_command(
         name="summary",
-        description="Summarise a finished session. Needs the session id from the dashboard.",
+        description="Summarise a finished session: the one whose id you give, "
+        "else this server's most recent.",
         contexts={discord.InteractionContextType.guild},
     )
     async def summary(
         ctx: discord.context.ApplicationContext,
         session_id: discord.Option(
-            str, description="Session id, from the dashboard's Transcripts page"
+            str,
+            description="Session id from the dashboard. Leave empty for this "
+            "server's most recent session.",
+            required=False,
+            default=None,
         ),
         refresh: discord.Option(
             bool,
@@ -534,24 +539,39 @@ if __name__ == "__main__":
         ),
     ):
         # Ephemeral, so the id typed into the command is never shown to the
-        # channel: knowing it is what authorises the command.
+        # channel: knowing it is what authorises picking any session.
         await ctx.defer(ephemeral=True)
-        try:
-            path = await asyncio.to_thread(
-                session_summary.find,
-                os.path.join(os.getcwd(), "transcripts"),
-                session_id,
-                ctx.guild_id,
-            )
-        except session_summary.SummaryError as e:
-            logger.info(f"/summary refused for {ctx.author}: unknown session id")
-            await ctx.followup.send(e.user_message, ephemeral=True)
-            return
+        notice = ""
+        if session_id and session_id.strip():
+            try:
+                path = await asyncio.to_thread(
+                    session_summary.find,
+                    os.path.join(os.getcwd(), "transcripts"),
+                    session_id,
+                    ctx.guild_id,
+                )
+            except session_summary.SummaryError as e:
+                logger.info(f"/summary refused for {ctx.author}: unknown session id")
+                await ctx.followup.send(e.user_message, ephemeral=True)
+                return
+        else:
+            # No id: this server's most recent session, resolved like /ask,
+            # /recap and /transcript (discord-transcript-bot-cpc). The reply
+            # names it first, so nobody mistakes it for another night.
+            path = bot.session_file_for_export(ctx.guild_id)
+            if not path:
+                await ctx.followup.send(session_summary.NO_SESSION_YET, ephemeral=True)
+                return
+            notice = session_summary.latest_notice(library.load(), path) + "\n"
+            logger.info(f"/summary for {ctx.author}: no id, most recent session")
         await ctx.followup.send(
-            "On it. The summary will be posted in this channel."
-            if public
-            else "On it. Only you will see the summary. Run it again with "
-            "`public: True` to post it to the channel.",
+            notice
+            + (
+                "On it. The summary will be posted in this channel."
+                if public
+                else "On it. Only you will see the summary. Run it again with "
+                "`public: True` to post it to the channel."
+            ),
             ephemeral=True,
         )
         await _deliver_summary(
