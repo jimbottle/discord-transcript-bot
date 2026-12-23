@@ -649,6 +649,54 @@ def test_start_recording_failure_cleanup_survives_a_stop_error():
     fake._close_and_clean_sink_for_guild.assert_called_once_with(5)
 
 
+# ── process shutdown drains before it leaves voice (discord-transcript-bot-jyd)
+
+
+def test_shutdown_drains_every_sink_before_leaving_voice(caplog):
+    """Leaving voice first handed the drain to an unawaited thread, so
+    "Shutdown cleanup finished" came before the last transcriptions."""
+    events = []
+
+    class _Sink:
+        def stop_voice_thread(self):
+            events.append("drain")
+
+        def close(self):
+            events.append("close")
+
+    class _VC:
+        def is_recording(self):
+            return True
+
+        def stop_recording(self):
+            # Pycord then schedules recorder_stopped, which tears down
+            # whatever sink is still registered: shutdown must have taken
+            # it first, or that unawaited teardown races its own (8899).
+            events.append(
+                "stop_recording, sink registered"
+                if 7 in fake.guild_whisper_sinks
+                else "stop_recording"
+            )
+
+        async def disconnect(self, force=False):
+            events.append("disconnect")
+
+    vc = _VC()
+    fake = SimpleNamespace(
+        _heartbeat_task=None,
+        guild_whisper_sinks={7: _Sink()},
+        guild_to_helper={7: SimpleNamespace(vc=vc)},
+        guild_is_recording={7: True},
+        voice_clients=[vc],
+    )
+    with caplog.at_level(logging.INFO, logger=vb_mod.logger.name):
+        asyncio.run(VoloBot.stop_and_cleanup(fake))
+    assert events == ["stop_recording", "drain", "close", "disconnect"]
+    assert fake.guild_whisper_sinks == {} and fake.guild_to_helper == {}
+    assert fake.guild_is_recording == {7: False}
+    assert caplog.records[-1].getMessage() == "Shutdown cleanup finished."
+
+
 # ── on_voice_state_update owns the bot-left cleanup (discord-transcript-bot-xnj)
 
 
