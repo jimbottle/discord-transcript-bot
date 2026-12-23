@@ -151,7 +151,7 @@ If `ASK_PROVIDER` is not set, the bot uses Anthropic when `ANTHROPIC_API_KEY` is
 
 ## Contributing
 
-Pull requests are welcome. Install the hooks once (`pre-commit install --hook-type pre-commit --hook-type commit-msg`), run `make preflight` (the health checks and the test suite) before opening one, and add a test for anything you change. `ruff` formats (black's style) and lints; commits follow Conventional Commits and land through squash-merged PRs with CI green. The `Version control` section of [CLAUDE.md](CLAUDE.md) is the short form.
+Pull requests are welcome. Install the hooks once (`make hooks`), run `make preflight` (the health checks and the test suite) before opening one, and add a test for anything you change. `ruff` formats (black's style) and lints; commits follow Conventional Commits and land through squash-merged PRs with CI green. The `Version control` section of [CLAUDE.md](CLAUDE.md) is the short form.
 
 ### Releasing
 
