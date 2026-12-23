@@ -216,13 +216,15 @@ def split_rewards(text: str):
         found = recaps.rewards_in(lines[i])
         if found is None:
             continue
-        under = [_BULLET.sub("", ln).strip() for ln in lines[i + 1 :] if ln.strip()]
+        under = lines[i + 1 :]
         # A line with rewards on it must close the summary; a bare heading
-        # takes every line under it.
+        # takes the lines under it only when they run, with no blank line,
+        # to the end (story after the list leaves it all in the story).
         if found.strip() and not under:
             return "\n".join(lines[:i]).strip(), found.strip()
-        if not found.strip() and under:
-            return "\n".join(lines[:i]).strip(), "; ".join(under)
+        if not found.strip() and under and all(ln.strip() for ln in under):
+            items = "; ".join(_BULLET.sub("", ln).strip() for ln in under)
+            return "\n".join(lines[:i]).strip(), items
         break
     return (text or "").strip(), ""
 

@@ -355,6 +355,9 @@ def test_a_rewards_heading_with_lines_under_it_is_kept_whole(lib, tmp_path):
         "They ran.\n\nRewards:",
         "",
     )
+    # nor is one with more story after its list: the block must close it
+    tail = "Rewards:\n- Reiko: 500 eb\n\nAnd the city swallowed them whole."
+    assert session_summary.split_rewards(tail) == (tail, "")
 
 
 def test_an_old_recap_without_a_summary_is_written_again(lib, tmp_path):
