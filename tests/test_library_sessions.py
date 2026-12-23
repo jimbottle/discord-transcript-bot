@@ -251,18 +251,24 @@ def test_header_text_names_game_campaign_group_and_restart(lib):
         lib, guild_id=111, started_at=datetime(2026, 10, 20, 19, 38)
     )
     h = sessions.header_text(lib, m, recordings=2)
-    h, style = h.split("\n")
+    h, note, style = h.split("\n")
     assert style.startswith("STYLE: ") and "Night City" in style
     assert h == (
         "SESSION: Game: Cyberpunk RED · Campaign: Return to Night City · "
         "Group: Noah's group (GM: Noah) · Session: 2026-10-20 · "
-        "2 recordings joined; a '--- recording resumed at ---' line marks "
-        "where the recording stopped and started again (a break, a /stop or "
-        "a restart), not something that happened in the game"
+        "2 recordings joined"
+    )
+    assert note == (
+        "RECORDING: A '--- recording resumed at ---' line marks where the "
+        "recording stopped and started again (a break, a /stop or a "
+        "restart), not something that happened in the game."
     )
     # A planned /stop then /scribe session_id is not a crash (3ob): the
     # header must not tell the model the bot failed.
     assert "restarted mid-session" not in h and "crash" not in h
+    # The GM check reads only the first line. With the note in it, the
+    # classifier blocked the fixed summary question 5 runs of 5.
+    assert "recording resumed" not in h
     assert sessions.header_text(lib, None) == ""
 
 
