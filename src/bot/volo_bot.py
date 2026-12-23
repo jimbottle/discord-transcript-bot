@@ -33,9 +33,11 @@ BOT_STATE_FILE = os.path.join(os.getcwd(), ".logs", "bot_state.json")
 # `updated_at` is a real liveness signal) and flags a recording guild whose
 # transcript output has stalled while audio keeps backing up in the queue.
 HEARTBEAT_INTERVAL_S = 30
-# A recording guild is "stalled" when its session file hasn't grown in this
+# A recording guild is "stalled" when no transcription has finished in this
 # long AND audio is piling up in the sink's queue (the unambiguous wedged-
 # pipeline case — not just a quiet room, where the queue stays shallow).
+# "Finished" counts results the sink dropped as noise: a quiet room with a
+# noisy mic grows no transcript but is healthy (discord-transcript-bot-v8i).
 STALL_OUTPUT_AGE_S = 120
 STALL_QUEUE_DEPTH = 25
 # CPU spin detector (discord-transcript-bot-309): process CPU% is sampled
@@ -216,7 +218,8 @@ class VoloBot(discord.Bot):
                 for gid in self._write_runtime_state():
                     logger.warning(
                         f"Recording STALLED for guild {gid}: audio is queuing "
-                        f"but no transcript output in >{STALL_OUTPUT_AGE_S}s — "
+                        f"but no transcription has finished in "
+                        f">{STALL_OUTPUT_AGE_S}s — "
                         "the sink may be wedged. Try /stop then /scribe, or "
                         "restart the bot."
                     )
@@ -316,18 +319,19 @@ class VoloBot(discord.Bot):
                     sink = self.guild_whisper_sinks.get(gid)
                     session = getattr(sink, "session_file", None)
                     recording = bool(self.guild_is_recording.get(gid, False))
-                    # Stall signals, both read-only off the existing sink so
-                    # this doesn't touch whisper_sink: how long since the
-                    # session file last grew, and how much audio is waiting
-                    # in the sink's queue. A deep queue with a stale file is
-                    # the wedged-pipeline case (today's silent 45-min death);
-                    # a quiet room keeps the queue shallow.
-                    output_age = None
-                    if session:
-                        try:
-                            output_age = now - os.path.getmtime(session)
-                        except OSError:
-                            output_age = None
+                    # Stall signals, both read-only off the sink: how long
+                    # since a transcription last finished (kept or dropped;
+                    # the transcript file's age was wrong for a noisy, quiet
+                    # room, v8i), and how much audio is waiting in the
+                    # sink's queue. A deep queue with nothing finishing is
+                    # the wedged-pipeline case (the silent 45-min death); a
+                    # quiet room keeps the queue shallow.
+                    last_result = getattr(sink, "last_result_at", None)
+                    output_age = (
+                        now - last_result
+                        if isinstance(last_result, (int, float))
+                        else None
+                    )
                     queue_depth = 0
                     vq = getattr(sink, "voice_queue", None)
                     if vq is not None:

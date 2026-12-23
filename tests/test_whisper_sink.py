@@ -639,6 +639,21 @@ def test_results_commit_in_submission_order(tmp_path, monkeypatch):
     sink.close()
 
 
+def test_a_dropped_result_still_counts_as_finished(tmp_path, monkeypatch):
+    """The stall watchdog reads last_result_at (v8i): a clip dropped as noise
+    commits empty text but is still a transcription that finished, while one
+    waiting behind an earlier clip has not committed yet."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    monkeypatch.setattr(sink, "write_transcription_log", lambda spk, text: None)
+    sink.last_result_at = 0.0
+    sink._on_transcribed(1, _spk(1), _done_future("later"))
+    assert sink.last_result_at == 0.0, "held behind seq 0, not committed"
+    before = time.time()
+    sink._on_transcribed(0, _spk(0), _done_future(""))
+    assert sink.last_result_at >= before
+    sink.close()
+
+
 def test_failed_future_still_advances_commit_pointer(tmp_path, monkeypatch):
     """A segment whose transcription raised must commit as empty text and
     advance the pointer, so one bad chunk can't wedge every later result."""
