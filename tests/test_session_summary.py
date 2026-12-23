@@ -313,6 +313,10 @@ def test_split_rewards_takes_only_a_closing_rewards_line():
         "Rewards were scarce.",
         "",
     )
+    # only the one line the prompt asks for: a heading with a list under it
+    # stays in the story
+    block = f"{story}\n\n**Rewards:**\n\n- Reiko: 500 eb\n- everyone: 180 IP"
+    assert session_summary.split_rewards(block) == (block, "")
 
 
 def test_the_rewards_line_is_posted_in_bold_after_the_story(lib, tmp_path):
@@ -335,29 +339,6 @@ def test_a_long_summary_is_trimmed_in_the_story_never_the_rewards(lib, tmp_path)
     (post,) = session_summary.messages(lib, s)
     assert len(post) <= 2000
     assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
-
-
-def test_a_rewards_heading_with_lines_under_it_is_kept_whole(lib, tmp_path):
-    """A model, a small local one especially, may write the rewards as a
-    bare heading with a line per character under it. Those lines are the
-    rewards too, so they are joined into the bold line and survive a trim."""
-    _earlier_fixture(lib, tmp_path)
-    first = _night_13(tmp_path)[0]
-    long = " ".join(f"Sentence number {i} happened." for i in range(200))
-    block = "**Rewards:**\n- Reiko: 500 eb and a Militech pistol\neveryone: 180 IP"
-    answer = f"SUMMARY:\n{long}\n\n{block}\n\nRECAP:\nfacts"
-    s = session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
-    (post,) = session_summary.messages(lib, s)
-    assert len(post) <= 2000
-    assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
-    # a bare heading with nothing under it is not a rewards line
-    assert session_summary.split_rewards("They ran.\n\nRewards:") == (
-        "They ran.\n\nRewards:",
-        "",
-    )
-    # nor is one with more story after its list: the block must close it
-    tail = "Rewards:\n- Reiko: 500 eb\n\nAnd the city swallowed them whole."
-    assert session_summary.split_rewards(tail) == (tail, "")
 
 
 def test_an_old_recap_without_a_summary_is_written_again(lib, tmp_path):
