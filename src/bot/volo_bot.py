@@ -50,6 +50,13 @@ IDLE_OUTPUT_AGE_S = 60
 # Minimum window for a CPU% sample; state writes on rapid lifecycle
 # transitions would otherwise produce noisy sub-second readings.
 CPU_SAMPLE_MIN_WINDOW_S = 1.0
+# Posted in the /scribe channel when Pycord's recorder stops on its own
+# (discord-transcript-bot-7ox). The next /scribe the same night joins the
+# same session, so nothing already transcribed is lost.
+RECORDER_STOPPED_NOTICE = (
+    "Recording stopped on its own (Discord's voice receiver hit an error), "
+    "so nothing is being transcribed now. Run `/scribe` to start again."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -503,12 +510,39 @@ class VoloBot(discord.Bot):
         self._tag_session(ctx, sink)
         self.guild_last_session_file[guild_id] = sink.session_file
 
-        async def recorder_stopped(_sink: WhisperSink, ctx):
+        async def recorder_stopped(stopped: WhisperSink, ctx):
             # Pycord schedules this on the loop when the recorder stops.
             # The teardown joins the voice thread, so it runs off-loop;
             # pop-first makes it idempotent with end_recording_session.
-            logger.debug(f"Guild {ctx.guild_id}: recorder stopped.")
-            await asyncio.to_thread(self._close_and_clean_sink_for_guild, ctx.guild_id)
+            # A late call for a sink that has since been replaced leaves
+            # the newer recording alone.
+            gid = ctx.guild_id
+            if self.guild_whisper_sinks.get(gid) is not stopped:
+                logger.debug(f"Guild {gid}: recorder stopped (already torn down).")
+                return
+            # Every deliberate stop (/stop, /disconnect, shutdown, a failed
+            # start, a voice-thread restart, the bot leaving voice) clears
+            # the flag before the recorder stops. Still set means Pycord
+            # stopped it on its own: its packet or event router raised.
+            # Left set, /scribe said "Already recording" and the watchdog
+            # saw no sink while nothing was transcribed (7ox).
+            unexpected = bool(self.guild_is_recording.get(gid))
+            if unexpected:
+                logger.warning(
+                    f"Guild {gid}: Pycord stopped the recorder on its own "
+                    "(see its 'Error in' log line above); recording has ended."
+                )
+                self.guild_is_recording[gid] = False
+            else:
+                logger.debug(f"Guild {gid}: recorder stopped.")
+            await asyncio.to_thread(self._close_and_clean_sink_for_guild, gid)
+            if not unexpected:
+                return
+            self._write_runtime_state()
+            try:
+                await ctx.channel.send(RECORDER_STOPPED_NOTICE)
+            except Exception as e:  # noqa: BLE001 - the log line stands
+                logger.warning(f"Could not post the recorder-stopped notice: {e}")
 
         def voice_thread_died(exc):
             # Runs on the dying voice thread. Everything else (the teardown,
