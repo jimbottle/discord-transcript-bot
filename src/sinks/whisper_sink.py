@@ -208,6 +208,47 @@ def wav_seconds(buf) -> float:
     return seconds
 
 
+# A Whisper repetition loop: a unit of one to four words said again and again
+# to the end of the segment (2026-11-10: "Oh, wait race race race ...").
+LOOP_MAX_UNIT_WORDS = 4
+LOOP_MIN_REPEATS = 4
+# Fewer words than this before a loop are dropped with it: a lone "Yeah."
+# ahead of a loop is as likely to be noise as speech.
+LOOP_MIN_KEPT_WORDS = 2
+
+
+def _loop_word(word: str) -> str:
+    return re.sub(r"[^\w']", "", word.lower())
+
+
+def text_before_loop(text: str) -> str:
+    """The words said before a repetition loop that runs to the end of
+    ``text``, or ``""`` when there is no such loop or fewer than
+    ``LOOP_MIN_KEPT_WORDS`` words come before it (discord-transcript-bot-2jb).
+    The last repeat may be cut short, as Whisper stops at its token limit
+    mid-word."""
+    words = text.split()
+    keys = [_loop_word(w) for w in words]
+    # Where the loop begins is the EARLIEST start whose rest is all repeats:
+    # any later start inside a loop also looks like one (roborev #8897).
+    for start in range(len(words)):
+        rest = keys[start:]
+        for size in range(1, LOOP_MAX_UNIT_WORDS + 1):
+            if len(rest) < size * LOOP_MIN_REPEATS:
+                break
+            unit = rest[:size]
+            if not all(unit):
+                continue
+            body, last = rest[:-1], rest[-1]
+            if all(k == unit[i % size] for i, k in enumerate(body)) and unit[
+                len(body) % size
+            ].startswith(last):
+                if start < LOOP_MIN_KEPT_WORDS:
+                    return ""
+                return " ".join(words[:start])
+    return ""
+
+
 # Shorter clips than this are not worth a decode and never carry a word.
 MIN_CLIP_S = 0.1
 
@@ -581,28 +622,47 @@ class WhisperSink(Sink):
         return text
 
     def _accept_segment(self, seg):
-        """Whether to keep one faster-whisper segment, or drop it as a
-        hallucination based on its quality metrics. Drops are logged with the
-        metrics so the thresholds can be calibrated on real audio."""
-        text = (getattr(seg, "text", "") or "").strip()
+        """Whether any of one segment's text is kept (see ``_segment_text``)."""
+        return bool(self._segment_text(seg))
+
+    def _segment_text(self, seg) -> str:
+        """The text to keep from one segment, or ``""`` to drop it as a
+        hallucination by its quality metrics. A repetitive segment keeps the
+        words said before the loop when there are at least two of them
+        (``text_before_loop``); otherwise it is dropped whole, as before.
+        Drops are logged with the metrics so the thresholds can be
+        calibrated on real audio."""
+        raw = getattr(seg, "text", "") or ""
+        text = raw.strip()
         if not text:
-            return False
+            return ""
         nsp = getattr(seg, "no_speech_prob", 0.0) or 0.0
         alp = getattr(seg, "avg_logprob", 0.0) or 0.0
         cr = getattr(seg, "compression_ratio", 1.0) or 1.0
         reason = None
+        kept = raw
         if cr > WHISPER_DROP_COMPRESSION_RATIO:
-            reason = f"repetition (compression_ratio={cr:.2f})"
-        elif alp < WHISPER_DROP_AVG_LOGPROB:
-            reason = f"low-confidence (avg_logprob={alp:.2f})"
-        elif nsp > WHISPER_DROP_NO_SPEECH_PROB:
-            reason = f"silence (no_speech_prob={nsp:.2f})"
-        elif self._is_hallucination_phrase(text):
-            reason = "known-artifact"
+            before = text_before_loop(text)
+            if before:
+                logger.info(
+                    f"Keeping the words before a repetition loop "
+                    f"(compression_ratio={cr:.2f}): {before!r} from {text[:80]!r}"
+                )
+                kept = raw[: len(raw) - len(raw.lstrip())] + before
+                text = before
+            else:
+                reason = f"repetition (compression_ratio={cr:.2f})"
+        if reason is None:
+            if alp < WHISPER_DROP_AVG_LOGPROB:
+                reason = f"low-confidence (avg_logprob={alp:.2f})"
+            elif nsp > WHISPER_DROP_NO_SPEECH_PROB:
+                reason = f"silence (no_speech_prob={nsp:.2f})"
+            elif self._is_hallucination_phrase(text):
+                reason = "known-artifact"
         if reason:
-            logger.info(f"Dropping hallucinated segment [{reason}]: {text!r}")
-            return False
-        return True
+            logger.info(f"Dropping hallucinated segment [{reason}]: {raw.strip()!r}")
+            return ""
+        return kept
 
     def _transcribe_openai(self, wav) -> str:
         """One Whisper API call; the prompt biases it toward the roster."""
@@ -633,7 +693,7 @@ class WhisperSink(Sink):
         # Keep only the segments that pass the per-segment filter
         # (silence / low confidence / repetition / known artifact) rather
         # than everything the engine emitted.
-        text = "".join(s.text for s in result.segments if self._accept_segment(s))
+        text = "".join(self._segment_text(s) for s in result.segments)
         logger.info(f"Transcription: {text}")
         return text
 

@@ -14,7 +14,8 @@ faster-whisper.
 MLX-Whisper supports ``initial_prompt`` (so roster biasing is preserved) but
 has no Silero VAD — it relies on Whisper's own ``no_speech`` gating plus the
 sink's ``_accept_segment`` filter, so ``vad_filter`` / ``vad_parameters`` are
-accepted and ignored.
+accepted and ignored. It decodes in a single greedy pass, without Whisper's
+temperature fallback (see ``transcribe``).
 """
 
 import io
@@ -147,11 +148,21 @@ class MlxWhisperBackend(TranscriptionBackend):
         vad_parameters,
         no_speech_threshold,
     ) -> TranscribeResult:
-        # NOTE: mlx_whisper decodes greedily with temperature fallback — its
-        # beam-search decoder raises NotImplementedError, so beam_size/best_of
-        # must NOT be passed. The GPU "raise beam for accuracy" lever therefore
-        # applies only to the faster-whisper backend; MLX's accuracy levers are
-        # the model id and temperature fallback.
+        # NOTE: mlx_whisper decodes greedily — its beam-search decoder raises
+        # NotImplementedError, so beam_size/best_of must NOT be passed. The
+        # GPU "raise beam for accuracy" lever therefore applies only to the
+        # faster-whisper backend.
+        #
+        # One greedy pass, no temperature fallback (discord-transcript-bot-2jb).
+        # Whisper's fallback re-decodes at 0.2..1.0 when a pass is too
+        # repetitive (compression ratio > 2.4) or too unsure (avg logprob <
+        # -1.0): exactly the sink's own drop thresholds. On noise each retry
+        # loops to the token limit, so one clip took 8-23 s and held back every
+        # finished line behind it (35 s lag on 2026-12-17). Measured 2026-12-23
+        # on seven October clips that looped: 8-17 s each with fallback, under
+        # 1 s greedy, and every greedy result was low-confidence, so the sink
+        # drops them just as before. Six spoken clips decoded identically
+        # either way (the fallback never runs on clear speech).
         samples = _wav_bytesio_to_float32_mono16k(audio)
         result = self._mlx.transcribe(
             samples,
@@ -160,6 +171,7 @@ class MlxWhisperBackend(TranscriptionBackend):
             initial_prompt=initial_prompt,
             no_speech_threshold=no_speech_threshold,
             condition_on_previous_text=False,
+            temperature=0.0,
         )
         return TranscribeResult(
             segments=_normalize_mlx(result.get("segments", [])), info=result

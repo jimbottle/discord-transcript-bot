@@ -185,6 +185,9 @@ def test_mlx_backend_forwards_params_and_normalizes():
     assert captured["initial_prompt"] == "prompt here"
     assert captured["no_speech_threshold"] == 0.6
     assert captured["condition_on_previous_text"] is False
+    # one greedy pass: Whisper's temperature fallback re-decoded noise up to
+    # six times, 8-23 s a clip (discord-transcript-bot-2jb)
+    assert captured["temperature"] == 0.0
     # beam search is unimplemented in mlx_whisper — must not be forwarded.
     assert "beam_size" not in captured
     assert "best_of" not in captured
