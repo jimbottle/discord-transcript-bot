@@ -144,7 +144,7 @@ Capture is best-effort by construction: `SessionCapture` swallows its own errors
 | Env var | Used by / purpose | Where it lives today | 1Password item |
 |---|---|---|---|
 | `DISCORD_BOT_TOKEN` | bot login (`src/bot/`, checked by `health.py`) | gitignored `.env`, literal value (migrate) | `dtb-discord` (to create) |
-| `ANTHROPIC_API_KEY` | `/ask` with `ASK_PROVIDER=anthropic` (`src/llm/claude.py`, presence checked by `health.py`) | `op.env` → 1Password (the pattern); a literal `.env` value is a stopgap | `Anthropic - evan.j.ray@gmail.com - Discord Transcript Bot` (vault `Credentials`, id `edgnovygji3let3vmtilywnsae`, field `credential`) |
+| `ANTHROPIC_API_KEY` | `/ask` with `ASK_PROVIDER=anthropic` (`src/llm/claude.py`, presence checked by `health.py`) | `op.env` → 1Password (the pattern); a literal `.env` value is a stopgap | `Anthropic - evan.j.ray@gmail.com - Discord Transcript Bot` (vault `Personal`, id `apr62oalu56kc3v7hmmmjyvpyy`, field `credential`; moving an item between vaults gives it a new id, so `op.env` must follow: it was in `Credentials` until 2026-12-23) |
 | `LOCAL_LLM_API_KEY` | only for a local OpenAI-compatible server that requires a key (Ollama does not) | not set | per server, when needed |
 | `OPENAI_API_KEY` | transcription only when `TRANSCRIPTION_METHOD=openai` | not set today; when set, same `.env` (migrate) | `dtb-openai` (to create) |
 
