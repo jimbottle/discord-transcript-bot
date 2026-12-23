@@ -407,3 +407,35 @@ def test_the_summary_rules_forbid_nudges_and_analysis():
     # and the question no longer asks for loose ends
     assert "left hanging" not in recaps.QUESTION
     assert "SUMMARY RULES" in recaps.QUESTION
+
+
+def test_the_prompts_ask_for_rewards_even_when_announced_out_of_character():
+    """Owner's direction (2026-12-22, discord-transcript-bot-9zp): XP/IP,
+    money and items that went to the players are always passed on, in the
+    summary's closing line and in the recap /ask reads."""
+    q = recaps.QUESTION
+    summary_part = q[q.index("SUMMARY:") : q.index("RECAP:")]
+    recap_part = q[q.index("RECAP:") :]
+    for part in (summary_part, recap_part):
+        for word in ("XP", "IP", "Improvement Points", "money", "items", "cyberware"):
+            assert word in part, (word, part[:40])
+        assert "out of character" in part
+    assert f"starts with exactly '{recaps.REWARDS_LABEL}'" in summary_part
+    assert "rather than guess" in summary_part  # never invent an amount
+    assert "Leave the line out when nothing like that happened" in summary_part
+    assert "REWARDS AND CHARACTER CHANGES" in recap_part
+    rules = recaps.SUMMARY_RULES
+    assert "one exception" in rules and recaps.REWARDS_LABEL in rules
+    assert "never suggest how to spend or use them" in rules  # still no nudges
+
+
+def test_parse_keeps_the_rewards_with_their_own_parts():
+    answer = (
+        "TOPICS: Reiko, the convoy\n\nSUMMARY:\nThey hit the convoy.\n\n"
+        "Rewards: everyone: 180 IP\n\nRECAP:\nAt 9:00 PM they hit the convoy.\n\n"
+        "REWARDS AND CHARACTER CHANGES:\n- 11:19 PM: everyone got 180 IP"
+    )
+    topics, summary, text = recaps.parse(answer)
+    assert summary.endswith("Rewards: everyone: 180 IP")
+    assert text.startswith("At 9:00 PM") and text.endswith("everyone got 180 IP")
+    assert "REWARDS AND CHARACTER CHANGES:" in text

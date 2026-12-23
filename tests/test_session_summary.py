@@ -290,6 +290,53 @@ def test_a_summary_that_runs_long_is_still_one_message(lib, tmp_path):
     assert session_summary.fit("short", 100) == "short"
 
 
+# ── rewards: XP/IP, money, items (discord-transcript-bot-9zp) ─────────
+
+REWARDS = "Reiko: 500 eb and a Militech pistol; everyone: 180 IP"
+
+
+def test_split_rewards_takes_only_a_closing_rewards_line():
+    story = "They hit the convoy.\n\nThey got away."
+    assert session_summary.split_rewards(f"{story}\n\nRewards: {REWARDS}") == (
+        story,
+        REWARDS,
+    )
+    assert session_summary.split_rewards(f"{story}\n**Rewards:** {REWARDS}\n") == (
+        story,
+        REWARDS,
+    )
+    # no line, or a sentence that merely mentions rewards: nothing split off
+    assert session_summary.split_rewards(story) == (story, "")
+    mid = f"Rewards: {REWARDS}\n\nThen they ran."
+    assert session_summary.split_rewards(mid) == (mid, "")
+    assert session_summary.split_rewards("Rewards were scarce.") == (
+        "Rewards were scarce.",
+        "",
+    )
+
+
+def test_the_rewards_line_is_posted_in_bold_after_the_story(lib, tmp_path):
+    _earlier_fixture(lib, tmp_path)
+    first = _night_13(tmp_path)[0]
+    answer = f"SUMMARY:\nThe deal went bad.\n\nRewards: {REWARDS}\n\nRECAP:\nfacts"
+    s = session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
+    (post,) = session_summary.messages(lib, s)
+    assert post.endswith(f"The deal went bad.\n\n**Rewards:** {REWARDS}")
+
+
+def test_a_long_summary_is_trimmed_in_the_story_never_the_rewards(lib, tmp_path):
+    """The rewards are what the players need to remember, so a model that
+    overruns loses story sentences, not the line at the end."""
+    _earlier_fixture(lib, tmp_path)
+    first = _night_13(tmp_path)[0]
+    long = " ".join(f"Sentence number {i} happened." for i in range(200))
+    answer = f"SUMMARY:\n{long}\n\nRewards: {REWARDS}\n\nRECAP:\nfacts"
+    s = session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
+    (post,) = session_summary.messages(lib, s)
+    assert len(post) <= 2000
+    assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
+
+
 def test_an_old_recap_without_a_summary_is_written_again(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     first, late = _night_13(tmp_path)

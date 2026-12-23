@@ -43,6 +43,19 @@ RECAP_LABEL = "RECAP:"
 # is well under the ceiling; session_summary trims anything still over.
 SUMMARY_TARGET_CHARS = 1200
 SUMMARY_MAX_CHARS = 1700
+# The summary's last line, when the session gave or took anything that
+# matters for character growth (owner's direction, 2026-12-22,
+# discord-transcript-bot-9zp). session_summary keeps it whole when a long
+# summary is trimmed.
+REWARDS_LABEL = "Rewards:"
+# What counts, shared by the SUMMARY line, the RECAP list and the rules.
+REWARDS_WHAT = (
+    "experience in whatever form the game uses (XP, IP or Improvement "
+    "Points, levels, milestones), money with its exact amount and currency "
+    "(earned, paid out, found, spent or lost), items and gear gained or "
+    "lost, and other lasting changes to a character such as new cyberware, "
+    "skills, contacts, favours owed or reputation"
+)
 
 QUESTION = (
     "Write up this whole session in three parts, in exactly this layout.\n\n"
@@ -55,8 +68,18 @@ QUESTION = (
     "characters did, the choices they made, who they dealt with, fights, "
     "deals and discoveries, what they gained or lost, and what happened as "
     "a result. Use character names. Leave out table talk, rules "
-    "and dice discussion, clock times, and anything said out of character. "
+    "and dice discussion, clock times, and anything said out of character, "
+    "except rewards. "
     "Two or three short paragraphs of prose, no headings, no bullet lists. "
+    "Then, if this session gave or took anything that matters for the "
+    f"characters' growth, end with one more line that starts with exactly "
+    f"'{REWARDS_LABEL}' and lists, for each character (or 'everyone'), "
+    f"what they got or lost: {REWARDS_WHAT}. Include rewards even when the "
+    "GM announced them out of character. Give every amount exactly as the "
+    "transcript states it; when an amount is unclear, name the reward "
+    "without a number rather than guess. Only what was actually given, "
+    "paid, found or lost this session, not what might come later. Leave "
+    "the line out when nothing like that happened. "
     "Follow the SUMMARY RULES given with the session, and write it in the "
     "SUMMARY STYLE given there, if there is one.\n\n"
     "RECAP:\n"
@@ -64,7 +87,11 @@ QUESTION = (
     "language with no style: what happened in order, with the time of each "
     "major event, the decisions the party made, who they dealt with, what "
     "they gained or paid, and what was left unresolved. About 300 to 500 "
-    "words, no introduction."
+    "words, no introduction. End it with a list headed REWARDS AND "
+    f"CHARACTER CHANGES of everything each character got or lost: "
+    f"{REWARDS_WHAT}, with the time each was given and amounts exactly as "
+    "stated, including awards the GM announced out of character; write "
+    "'none mentioned' when there were none."
 )
 
 # What the SUMMARY may contain, whatever the game. Sent in the system
@@ -83,7 +110,12 @@ SUMMARY_RULES = (
     "words as they occurred, including plans and intentions only where a "
     "character stated them aloud. When something went especially badly, "
     "say that it happened, with relish if the style allows, but without "
-    "assessing it."
+    "assessing it. Rewards are the one exception to leaving out what was "
+    "said out of character: what the characters got or lost "
+    f"({REWARDS_WHAT}) always goes in the final '{REWARDS_LABEL}' line, "
+    "with each reward given to the character who got it and every amount "
+    "kept exact, whatever the style. Listing rewards is not a hint about "
+    "what to do with them: never suggest how to spend or use them."
 )
 
 # How the SUMMARY should sound, per game: sent in the system prompt, under
@@ -213,6 +245,13 @@ def _label(line: str, label: str):
     if rest.strip() and not rest.lstrip().startswith(":"):
         return None
     return rest.lstrip(": \t")
+
+
+def rewards_in(line: str) -> Optional[str]:
+    """What a ``Rewards:`` line lists (markdown dressing allowed), else
+    None. Case-insensitive, and never a sentence that merely starts with
+    the word ("Rewards were scarce")."""
+    return _label(line, REWARDS_LABEL.upper())
 
 
 def parse(answer: str):
