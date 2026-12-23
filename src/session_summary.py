@@ -199,8 +199,36 @@ def fit(text: str, limit: int) -> str:
     return head[: cut if cut > 0 else limit - 1].rstrip() + "…"
 
 
+def split_rewards(text: str):
+    """``(story, rewards)``: the summary without its closing
+    ``Rewards:`` line, and that line's content ('' when there is none).
+    Markdown dressing such as ``**Rewards:**`` is allowed. Only that one
+    line counts, as the prompt asks: rewards laid out any other way (a
+    heading with a list under it) stay in the story, unbolded
+    (discord-transcript-bot-9zp)."""
+    lines = (text or "").strip().splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if not lines[i].strip():
+            continue
+        found = recaps.rewards_in(lines[i])
+        if found:
+            return "\n".join(lines[:i]).strip(), found.strip()
+        break
+    return (text or "").strip(), ""
+
+
 def messages(lib, summary: Summary, limit: int = 2000) -> list:
     """What to post: always exactly one Discord message, the title and the
-    short in-world summary. The session id is never in it."""
+    short in-world summary. A closing Rewards line is kept whole and in
+    bold, and the story is what gets trimmed when the model overruns: the
+    rewards are what the players need to remember. The session id is
+    never in it."""
     head = title(lib, summary.meta)
-    return [head + "\n\n" + fit(summary.recap.summary, limit - len(head) - 2)]
+    story, rewards = split_rewards(summary.recap.summary)
+    room = limit - len(head) - 2
+    if rewards:
+        line = f"**{recaps.REWARDS_LABEL}** {rewards}"
+        # A rewards line that would crowd out the story is trimmed with it.
+        if len(line) <= room // 2:
+            return [head + "\n\n" + fit(story, room - len(line) - 2) + "\n\n" + line]
+    return [head + "\n\n" + fit(summary.recap.summary, room)]
