@@ -8,7 +8,7 @@ RUN = $(shell [ -f op.env ] && echo "op run --account $(OP_ACCOUNT) --env-file=$
 
 # Every target is a command, not a file; without this `make web` says
 # "`web' is up to date" because the web/ directory exists.
-.PHONY: help start web test test-integration preflight prewarm recaps capture-session verify-session
+.PHONY: help start web test test-integration preflight prewarm recaps capture-session verify-session hooks
 
 # The bot's command-line options (-v/--verbose).
 help:
@@ -45,3 +45,9 @@ capture-session:
 
 verify-session:
 	./scripts/post_session_verify.sh
+
+# Install the pre-commit hooks (ruff, gitleaks, the commit-message checks).
+# Works when bd has pointed core.hooksPath at .beads/hooks, where plain
+# `pre-commit install` refuses to run.
+hooks:
+	sh scripts/install_hooks.sh
