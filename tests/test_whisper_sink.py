@@ -502,6 +502,67 @@ def test_env_flag_parsing():
         assert ws._env_flag(falsy) is False, falsy
 
 
+# ── Words before a repetition loop are kept (discord-transcript-bot-2jb) ──
+
+
+@pytest.mark.parametrize(
+    "text,before",
+    [
+        # 2026-11-10: the loop ran to the token limit, cut mid-word
+        ("Oh, wait race race race race race race rac", "Oh, wait"),
+        ("They have race race race race", "They have"),
+        ("Okay so the plan is go go go go", "Okay so the plan is"),
+        ("Reiko does a b a b a b a b a b", "Reiko does"),  # a two-word unit
+        # the whole segment is the loop: nothing to keep
+        ("race race race race race", ""),
+        ("Yeah. Yeah. Yeah. Yeah. Yeah.", ""),
+        ("We go in, we go in, we go in, we go in", ""),
+        # one word before the loop is as likely noise as speech
+        ("Gosh race race race race", ""),
+        # repeats that stop before the end are speech, not a loop
+        ("I said no no no no that is wrong", ""),
+        ("hello world", ""),
+        ("", ""),
+    ],
+)
+def test_text_before_loop(text, before):
+    assert ws.text_before_loop(text) == before
+
+
+def test_a_repetitive_segment_keeps_the_words_before_its_loop(tmp_path, monkeypatch):
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    loop = _Seg(" Oh, wait race race race race race race", compression_ratio=20.0)
+    assert sink._segment_text(loop) == " Oh, wait"
+    assert sink._accept_segment(loop) is True
+    # all loop, or one word before it: dropped whole, as before
+    assert (
+        sink._segment_text(_Seg(" race race race race", compression_ratio=20.0)) == ""
+    )
+    assert (
+        sink._segment_text(_Seg(" Ext Ext Ext Ext Ext", compression_ratio=18.7)) == ""
+    )
+    # the other checks still apply to what is kept
+    unsure = _Seg(
+        " Oh, wait race race race race", compression_ratio=20.0, avg_logprob=-1.5
+    )
+    assert sink._segment_text(unsure) == ""
+    sink.close()
+
+
+def test_transcribe_audio_keeps_speech_before_a_loop(tmp_path, monkeypatch):
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" We hit the van."),
+            NormalizedSegment(
+                text=" Then Reiko race race race race race", compression_ratio=24.0
+            ),
+        ]
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == " We hit the van. Then Reiko"
+    sink.close()
+
+
 # ── Decode params + batched CPU inference reach the model
 #    (discord-transcript-bot-std / discord-transcript-bot-ob3) ──
 
