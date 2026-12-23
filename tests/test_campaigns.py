@@ -149,7 +149,7 @@ def test_a_session_is_every_recording_of_the_night(lib, tdir, played):
     assert s.files == (b, c)
     assert s.transcript() == (
         "[19:40:00] Jim (Jill) [2]: before\n"
-        "--- recording restarted at 20:15:26 ---\n"
+        "--- recording resumed at 20:15:26 ---\n"
         "[20:16:00] Jim (Jill) [2]: after\n"
     )
     assert "[7:40 PM] Jim (Jill): before" in s.model_text()

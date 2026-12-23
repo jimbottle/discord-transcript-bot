@@ -47,8 +47,9 @@ That is the local date with a 6am cutoff (`SESSION_DAY_CUTOFF_HOUR`), so a resta
 midnight still belongs to the night it started. Recordings with the same campaign and
 session day are one session: restarting the bot splits the transcript into files but not
 the session. `/ask`, in Discord and on the dashboard, reads every recording of the session,
-oldest first with a `--- recording restarted at HH:MM:SS ---` line between them, and is told
-the game, campaign, group and date.
+oldest first with a `--- recording resumed at HH:MM:SS ---` line between them, and is told
+the game, campaign, group and date, and that the line marks a break in the recording, not
+an event in the game.
 
 - `/session` in Discord shows what the current recording is tagged with.
 - The dashboard's Transcripts page lists session, campaign, game and group per recording.

@@ -232,7 +232,7 @@ def test_restart_joins_recordings_of_the_same_session(lib, tmp_path):
     text, meta, files = sessions.session_transcript(b)
     assert text == (
         "[19:40:00] A (B) [1]: first\n"
-        "--- recording restarted at 20:15:26 ---\n"
+        "--- recording resumed at 20:15:26 ---\n"
         "[20:16:00] A (B) [1]: second\n"
     )
     assert meta.key == "return-to-night-city/2026-10-20"
@@ -256,8 +256,13 @@ def test_header_text_names_game_campaign_group_and_restart(lib):
     assert h == (
         "SESSION: Game: Cyberpunk RED · Campaign: Return to Night City · "
         "Group: Noah's group (GM: Noah) · Session: 2026-10-20 · "
-        "2 recordings joined (the bot was restarted mid-session)"
+        "2 recordings joined; a '--- recording resumed at ---' line marks "
+        "where the recording stopped and started again (a break, a /stop or "
+        "a restart), not something that happened in the game"
     )
+    # A planned /stop then /scribe session_id is not a crash (3ob): the
+    # header must not tell the model the bot failed.
+    assert "restarted mid-session" not in h and "crash" not in h
     assert sessions.header_text(lib, None) == ""
 
 
@@ -306,7 +311,7 @@ def test_ask_context_gives_the_model_12_hour_times(lib, tmp_path):
     _rec(t, "2026-10-20_20-15-26", "[20:16:00] A (B) [1]: second\n", lib, guild_id=111)
     text, *_ = sessions.ask_context(a, lib)
     assert "[7:40 PM] A (B): first" in text  # 12-hour, no Discord id
-    assert "--- recording restarted at 8:15 PM ---" in text
+    assert "--- recording resumed at 8:15 PM ---" in text
     assert "19:40" not in text and "20:15" not in text
     # the files themselves keep 24-hour stamps and ids
     assert a.read_text().startswith("[19:40:00] A (B) [1]:")
@@ -396,12 +401,12 @@ def test_latest_for_guild_picks_the_newest_tagged_recording(lib, tmp_path):
 def test_model_text_drops_discord_ids_and_uses_12_hour_times():
     t = (
         "[21:12:05] Reiko Tanaka (Gus) [254468368969629697]: I'll call Fixie [later].\n"
-        "--- recording restarted at 20:15:26 ---\n"
+        "--- recording resumed at 20:15:26 ---\n"
         "an unrecognised line [123]: kept as is\n"
     )
     assert sessions.model_text(t) == (
         "[9:12 PM] Reiko Tanaka (Gus): I'll call Fixie [later].\n"
-        "--- recording restarted at 8:15 PM ---\n"
+        "--- recording resumed at 8:15 PM ---\n"
         "an unrecognised line [123]: kept as is\n"
     )
 
@@ -479,7 +484,7 @@ def test_earlier_session_notes_hold_the_model_facing_transcript(lib, tmp_path):
     # joined across the restart, 12-hour times, no Discord ids
     assert last.body == (
         "[7:01 PM] Noah (GM): the deal went bad\n"
-        "--- recording restarted at 9:00 PM ---\n"
+        "--- recording resumed at 9:00 PM ---\n"
         "[9:01 PM] Jim (Jill): we ran"
     )
     assert "tonight" not in "".join(n.body for n in notes)

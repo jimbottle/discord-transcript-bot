@@ -128,7 +128,9 @@ SUMMARY_RULES = (
     f"({REWARDS_WHAT}) always goes in the final '{REWARDS_LABEL}' line, "
     "with each reward given to the character who got it and every amount "
     "kept exact, whatever the style. Listing rewards is not a hint about "
-    "what to do with them: never suggest how to spend or use them."
+    "what to do with them: never suggest how to spend or use them. A "
+    "'--- recording resumed at ---' line is a break in the recording, not "
+    "an event: never mention a break, a restart or the bot itself."
 )
 
 # How the SUMMARY should sound, per game: sent in the system prompt, under

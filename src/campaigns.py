@@ -56,7 +56,7 @@ class Session:
 
     def transcript(self) -> str:
         """The recordings joined oldest first, as stored (24-hour stamps,
-        Discord ids), with a marker where the bot was restarted."""
+        Discord ids), with a marker where the recording resumed."""
         return sessions.join(self.files)
 
     def model_text(self) -> str:

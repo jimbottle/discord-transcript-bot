@@ -12,7 +12,7 @@ from datetime import datetime
 _HMS = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$")
 # "[20:26:09] " at the start of a transcript line, and the restart marker.
 _LINE_STAMP = re.compile(r"(?m)^\[(\d{2}:\d{2}(?::\d{2})?)\]")
-_RESTART = re.compile(r"(--- recording restarted at )(\d{2}:\d{2}(?::\d{2})?)( ---)")
+_RESTART = re.compile(r"(--- recording resumed at )(\d{2}:\d{2}(?::\d{2})?)( ---)")
 
 
 def clock(value) -> str:
