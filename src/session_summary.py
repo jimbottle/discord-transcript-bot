@@ -25,6 +25,7 @@ unit-tested; main.py only defers, calls :func:`summarise` in a thread and
 posts :func:`messages`.
 """
 
+import re
 import threading
 from dataclasses import dataclass
 from datetime import datetime
@@ -199,18 +200,29 @@ def fit(text: str, limit: int) -> str:
     return head[: cut if cut > 0 else limit - 1].rstrip() + "…"
 
 
+_BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
+
+
 def split_rewards(text: str):
     """``(story, rewards)``: the summary without its closing
     ``Rewards:`` line, and that line's content ('' when there is none).
-    Markdown dressing such as ``**Rewards:**`` is allowed
-    (discord-transcript-bot-9zp)."""
+    Markdown dressing such as ``**Rewards:**`` is allowed, and so is a bare
+    ``Rewards:`` heading with the rewards on lines under it, which are
+    joined with '; ' (discord-transcript-bot-9zp)."""
     lines = (text or "").strip().splitlines()
     for i in range(len(lines) - 1, -1, -1):
         if not lines[i].strip():
             continue
         found = recaps.rewards_in(lines[i])
-        if found:
+        if found is None:
+            continue
+        under = [_BULLET.sub("", ln).strip() for ln in lines[i + 1 :] if ln.strip()]
+        # A line with rewards on it must close the summary; a bare heading
+        # takes every line under it.
+        if found.strip() and not under:
             return "\n".join(lines[:i]).strip(), found.strip()
+        if not found.strip() and under:
+            return "\n".join(lines[:i]).strip(), "; ".join(under)
         break
     return (text or "").strip(), ""
 

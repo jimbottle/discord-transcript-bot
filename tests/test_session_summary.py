@@ -337,6 +337,26 @@ def test_a_long_summary_is_trimmed_in_the_story_never_the_rewards(lib, tmp_path)
     assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
 
 
+def test_a_rewards_heading_with_lines_under_it_is_kept_whole(lib, tmp_path):
+    """A model, a small local one especially, may write the rewards as a
+    bare heading with a line per character under it. Those lines are the
+    rewards too, so they are joined into the bold line and survive a trim."""
+    _earlier_fixture(lib, tmp_path)
+    first = _night_13(tmp_path)[0]
+    long = " ".join(f"Sentence number {i} happened." for i in range(200))
+    block = "**Rewards:**\n- Reiko: 500 eb and a Militech pistol\neveryone: 180 IP"
+    answer = f"SUMMARY:\n{long}\n\n{block}\n\nRECAP:\nfacts"
+    s = session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
+    (post,) = session_summary.messages(lib, s)
+    assert len(post) <= 2000
+    assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
+    # a bare heading with nothing under it is not a rewards line
+    assert session_summary.split_rewards("They ran.\n\nRewards:") == (
+        "They ran.\n\nRewards:",
+        "",
+    )
+
+
 def test_an_old_recap_without_a_summary_is_written_again(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     first, late = _night_13(tmp_path)
