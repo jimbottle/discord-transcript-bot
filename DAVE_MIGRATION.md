@@ -12,7 +12,36 @@ This bot depends on **voice receive** — recording audio from users via pycord'
 
 ## Upstream Tracking
 
-*Last updated: 2026-12-14*
+*Last updated: 2026-12-23*
+
+### 2026-12-23: pin moved to the merge commit `9f7dd16`
+
+Still no release with #3159 (latest 2.8.1, no v2.9 tag). `requirements.txt`,
+`pyproject.toml` and `uv.lock` now pin `9f7dd1656b8a52910abfc7162c140ab0ac76203c`,
+the commit that merged #3159 into master (discord-transcript-bot-llr). What
+changed against `a61fdc9` that the bot touches:
+
+- `Sink.write(data, user)` now unwraps `VoiceData` itself; `WhisperSink.write`
+  overrides it and already reads `data.pcm` / `user.id`, so nothing to adapt.
+  `start_recording(sink, callback, *args)`, `stop_recording()`,
+  `discord.sinks.core.{Filters, Sink, default_filters}`,
+  `discord.sinks.errors.RecordingException` and `discord.opus.Decoder` are
+  unchanged for our use.
+- DAVE decryption happens once, in `voice/receive/reader.py`, on the payload
+  before the Opus decode. `a61fdc9` also called `dave.decrypt` on the decoded
+  PCM in `opus.py`; that step is gone.
+- `davey` 0.2.0 -> 0.1.7: the merged `voice` extra caps it at `<0.2.0`.
+- Packet-loss handling in the decoder changed: no fake packets or FEC from the
+  next packet; a failed decode falls back to PLC with a WARNING.
+- `UDPKeepAlive.delay` is 5.0 seconds (was 5000, so the keep-alive effectively
+  never repeated). `src/bot/pycord_patches.py` still installs: all its
+  `_EXPECTED_FRAGMENTS` are present, and the merged `run` still `sendto`s on
+  the connected socket and `continue`s with no delay after a failed send.
+
+The unit suite passes on the new pin. Only a live session can show that DAVE
+receive still works: `/connect`, `/scribe`, talk, `/stop`, then check the
+transcript has lines from every speaker and the startup log has "Patched Pycord
+UDPKeepAlive.run". The bot's `./venv` keeps `a61fdc9` until that check.
 
 ### 2026-12-14 recheck: #3159 merged, branch deleted, pinned by SHA
 
