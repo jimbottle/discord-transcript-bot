@@ -49,12 +49,24 @@ SUMMARY_MAX_CHARS = 1700
 # summary is trimmed.
 REWARDS_LABEL = "Rewards:"
 # What counts, shared by the SUMMARY line, the RECAP list and the rules.
+# Injuries count when the game gives them a mechanical effect; story events
+# do not (owner's direction, 2026-12-23: the first live run listed an NPC
+# being carried off as a reward).
 REWARDS_WHAT = (
     "experience in whatever form the game uses (XP, IP or Improvement "
     "Points, levels, milestones), money with its exact amount and currency "
     "(earned, paid out, found, spent or lost), items and gear gained or "
-    "lost, and other lasting changes to a character such as new cyberware, "
-    "skills, contacts, favours owed or reputation"
+    "lost, injuries and conditions that carry a game effect until they are "
+    "healed or treated (in Cyberpunk RED, critical injuries such as a "
+    "broken leg; in D&D, exhaustion, a curse or a lingering wound), and "
+    "other lasting changes to a character such as new cyberware, skills, "
+    "contacts, favours owed or reputation"
+)
+REWARDS_NOT = (
+    "Story events are not rewards: leave out a capture, a kidnapping, a "
+    "death or anything else that happened to a character or to anyone "
+    "else, unless it left a character with one of those things, such as an "
+    "injury with a game effect"
 )
 
 QUESTION = (
@@ -74,7 +86,8 @@ QUESTION = (
     "Then, if this session gave or took anything that matters for the "
     f"characters' growth, end with one more line that starts with exactly "
     f"'{REWARDS_LABEL}' and lists, for each character (or 'everyone'), "
-    f"what they got or lost: {REWARDS_WHAT}. Include rewards even when the "
+    f"what they got or lost: {REWARDS_WHAT}. {REWARDS_NOT}. "
+    "Include rewards even when the "
     "GM announced them out of character. Give every amount exactly as the "
     "transcript states it; when an amount is unclear, name the reward "
     "without a number rather than guess. Only what was actually given, "
@@ -91,7 +104,7 @@ QUESTION = (
     f"CHARACTER CHANGES of everything each character got or lost: "
     f"{REWARDS_WHAT}, with the time each was given and amounts exactly as "
     "stated, including awards the GM announced out of character; write "
-    "'none mentioned' when there were none."
+    f"'none mentioned' when there were none. {REWARDS_NOT}."
 )
 
 # What the SUMMARY may contain, whatever the game. Sent in the system

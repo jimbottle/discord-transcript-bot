@@ -420,6 +420,10 @@ def test_the_prompts_ask_for_rewards_even_when_announced_out_of_character():
         for word in ("XP", "IP", "Improvement Points", "money", "items", "cyberware"):
             assert word in part, (word, part[:40])
         assert "out of character" in part
+        # owner, 2026-12-23: injuries with a game effect count (a Cyberpunk
+        # RED critical injury), story events such as a capture do not
+        assert "critical injur" in part and "game effect" in part
+        assert "Story events are not rewards" in part and "capture" in part
     assert f"starts with exactly '{recaps.REWARDS_LABEL}'" in summary_part
     assert "rather than guess" in summary_part  # never invent an amount
     assert "Leave the line out when nothing like that happened" in summary_part
