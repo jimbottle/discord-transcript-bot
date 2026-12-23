@@ -188,7 +188,7 @@ def test_write_runtime_state_connected_and_recording(tmp_path, monkeypatch):
             "channel": "voice-1",
             "recording": True,
             "session_file": "2026-05-18_18.txt",
-            "output_age": None,  # session_file path doesn't exist on disk
+            "output_age": None,  # fake sink has no last_result_at
             "queue_depth": 0,  # fake sink has no voice_queue
             "stalled": False,
             "members": [],
@@ -204,9 +204,11 @@ class _FakeQueue:
         return self._depth
 
 
-def _fake_sink(session_file, queue_depth):
+def _fake_sink(session_file, queue_depth, result_age=None):
     return SimpleNamespace(
-        session_file=session_file, voice_queue=_FakeQueue(queue_depth)
+        session_file=session_file,
+        voice_queue=_FakeQueue(queue_depth),
+        last_result_at=None if result_age is None else time.time() - result_age,
     )
 
 
@@ -225,7 +227,11 @@ def test_write_runtime_state_detects_stall(tmp_path, monkeypatch):
     sess = _aged_session(tmp_path, vb_mod.STALL_OUTPUT_AGE_S + 60)
     fake = _write_self(
         guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
-        guild_whisper_sinks={5: _fake_sink(sess, vb_mod.STALL_QUEUE_DEPTH + 5)},
+        guild_whisper_sinks={
+            5: _fake_sink(
+                sess, vb_mod.STALL_QUEUE_DEPTH + 5, vb_mod.STALL_OUTPUT_AGE_S + 60
+            )
+        },
         guild_is_recording={5: True},
     )
     stalled = VoloBot._write_runtime_state(fake)
@@ -242,12 +248,28 @@ def test_write_runtime_state_quiet_room_not_stalled(tmp_path, monkeypatch):
     sess = _aged_session(tmp_path, vb_mod.STALL_OUTPUT_AGE_S + 60)
     fake = _write_self(
         guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
-        guild_whisper_sinks={5: _fake_sink(sess, 0)},
+        guild_whisper_sinks={5: _fake_sink(sess, 0, vb_mod.STALL_OUTPUT_AGE_S + 60)},
         guild_is_recording={5: True},
     )
     assert VoloBot._write_runtime_state(fake) == []
     g = json.loads((tmp_path / "bot_state.json").read_text())["guilds"][0]
     assert g["stalled"] is False
+
+
+def test_a_noisy_quiet_room_is_not_stalled(tmp_path, monkeypatch):
+    """v8i (2026-12-17 and 2026-12-22): room noise kept the queue deep and
+    every clip was dropped as noise, so the transcript did not grow for
+    minutes, yet results kept finishing. That is a healthy pipeline."""
+    monkeypatch.setattr(vb_mod, "BOT_STATE_FILE", str(tmp_path / "bot_state.json"))
+    sess = _aged_session(tmp_path, 583)  # the 2026-12-22 reading
+    fake = _write_self(
+        guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
+        guild_whisper_sinks={5: _fake_sink(sess, 34, result_age=4)},
+        guild_is_recording={5: True},
+    )
+    assert VoloBot._write_runtime_state(fake) == []
+    g = json.loads((tmp_path / "bot_state.json").read_text())["guilds"][0]
+    assert g["stalled"] is False and g["output_age"] < 10
 
 
 def test_write_runtime_state_not_recording_never_stalls(tmp_path, monkeypatch):
@@ -257,7 +279,11 @@ def test_write_runtime_state_not_recording_never_stalls(tmp_path, monkeypatch):
     sess = _aged_session(tmp_path, vb_mod.STALL_OUTPUT_AGE_S + 60)
     fake = _write_self(
         guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
-        guild_whisper_sinks={5: _fake_sink(sess, vb_mod.STALL_QUEUE_DEPTH + 5)},
+        guild_whisper_sinks={
+            5: _fake_sink(
+                sess, vb_mod.STALL_QUEUE_DEPTH + 5, vb_mod.STALL_OUTPUT_AGE_S + 60
+            )
+        },
         guild_is_recording={5: False},
     )
     assert VoloBot._write_runtime_state(fake) == []
@@ -523,10 +549,11 @@ def test_hot_cpu_while_transcribing_is_not_an_alert(tmp_path, monkeypatch, clock
     """The CPU backend legitimately uses every core mid-game; only hot AND
     idle (nothing queued, nothing produced recently) means a spin."""
     monkeypatch.setattr(vb_mod, "BOT_STATE_FILE", str(tmp_path / "bot_state.json"))
-    fresh = _aged_session(tmp_path, 5)  # transcript grew 5s ago
+    fresh = _aged_session(tmp_path, 5)
     fake = _write_self(
         guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
-        guild_whisper_sinks={5: _fake_sink(fresh, 0)},
+        # a transcription finished 5 s ago
+        guild_whisper_sinks={5: _fake_sink(fresh, 0, result_age=5)},
         guild_is_recording={5: True},
     )
     VoloBot._write_runtime_state(fake)
@@ -537,13 +564,17 @@ def test_hot_cpu_while_transcribing_is_not_an_alert(tmp_path, monkeypatch, clock
 
     # Same load, but the room went quiet an hour ago and nothing is queued:
     # that is the discord-transcript-bot-309 signature.
-    fake.guild_whisper_sinks[5] = _fake_sink(_aged_session(tmp_path, 3600), 0)
+    fake.guild_whisper_sinks[5] = _fake_sink(
+        _aged_session(tmp_path, 3600), 0, result_age=3600
+    )
     clock.advance(wall=30.0, cpu=30.0)
     VoloBot._write_runtime_state(fake)
     assert fake._cpu_alert is not None
 
     # ...unless audio is actually queued (busy, just slow).
-    fake.guild_whisper_sinks[5] = _fake_sink(_aged_session(tmp_path, 3600), 3)
+    fake.guild_whisper_sinks[5] = _fake_sink(
+        _aged_session(tmp_path, 3600), 3, result_age=3600
+    )
     clock.advance(wall=30.0, cpu=30.0)
     VoloBot._write_runtime_state(fake)
     assert fake._cpu_alert is None

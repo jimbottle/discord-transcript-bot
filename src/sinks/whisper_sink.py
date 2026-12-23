@@ -329,6 +329,11 @@ class WhisperSink(Sink):
         self._next_commit = 0
         self._pending_results = {}
         self._commit_lock = threading.Lock()
+        # When the last transcription finished, kept or dropped. The stall
+        # watchdog reads it: a noisy, quiet room commits empty results and
+        # never grows the .txt, yet its pipeline is healthy
+        # (discord-transcript-bot-v8i). A float, so reading it needs no lock.
+        self.last_result_at = time.time()
         # Detached transcription futures that have not completed yet. The
         # insert_voice loop never waits on them (that is the snowball fix),
         # so teardown must: a segment submitted just before /stop is still
@@ -895,6 +900,7 @@ class WhisperSink(Sink):
             while self._next_commit in self._pending_results:
                 spk, text = self._pending_results.pop(self._next_commit)
                 self._next_commit += 1
+                self.last_result_at = time.time()
                 try:
                     self.write_transcription_log(spk, text)
                 except Exception as e:
