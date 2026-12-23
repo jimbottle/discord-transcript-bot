@@ -4,7 +4,11 @@ Two ways in, one path through:
 
 * ``/summary session_id:<id>``: the id is a random code on the session's
   tag that only the dashboard shows (``sessions.ensure_session_id``), so
-  the command is usable only by someone with dashboard access.
+  only someone with dashboard access can pick an arbitrary session.
+* ``/summary`` with no id: this server's most recent session, resolved
+  like ``/ask``, ``/recap`` and ``/transcript`` (discord-transcript-bot-cpc).
+  The reply names the session it picked (:func:`latest_notice`), so nobody
+  mistakes it for another night.
 * ``/disconnect summary:True``: summarises the session the bot just
   recorded in that server.
 
@@ -36,6 +40,9 @@ STILL_RECORDING = (
     "That session is still being recorded. Use `/stop` (or `/disconnect`) first."
 )
 NOTHING_RECORDED = "Nothing was recorded this time, so there is no summary to write."
+NO_SESSION_YET = (
+    "This server has no recorded session yet, so there is no summary to write."
+)
 NOTHING_SAID = "Nothing was transcribed in that session, so there is no summary."
 ALREADY_RUNNING = "A summary of that session is already being written."
 NO_SUMMARY = (
@@ -149,16 +156,31 @@ def summarise(path, lib, *, recording=(), refresh=False, ask=None) -> Summary:
     return Summary(recap, files, meta, generated=True)
 
 
-def title(lib, meta) -> str:
+def session_label(lib, meta) -> str:
+    """``"Return to Night City, Tuesday, October 13, 2026"``, or just the
+    day for a session with no campaign. Never the session id."""
     try:
         day = datetime.strptime(meta.session_day, "%Y-%m-%d").strftime("%A, %B %-d, %Y")
     except (TypeError, ValueError):
         day = str(meta.session_day)
     campaign = lib.name("campaign", meta.campaign) if meta.campaign else None
+    return f"{campaign}, {day}" if campaign else day
+
+
+def title(lib, meta) -> str:
+    return f"**Session summary: {session_label(lib, meta)}**"
+
+
+def latest_notice(lib, path) -> str:
+    """What ``/summary`` with no id says first: that it took this server's
+    most recent session, which one that is, and how to pick another. The
+    session id is never in it (only the dashboard shows it)."""
+    meta = sessions.read_meta(path)
+    which = f"**{session_label(lib, meta)}**" if meta else "the newest recording"
     return (
-        f"**Session summary: {campaign}, {day}**"
-        if campaign
-        else (f"**Session summary: {day}**")
+        f"No session id given, so this is this server's most recent session: "
+        f"{which}. For a different session, run `/summary` with its id from "
+        f"the dashboard."
     )
 
 

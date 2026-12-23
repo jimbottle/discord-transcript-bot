@@ -203,6 +203,78 @@ def test_the_post_is_one_message_with_the_short_summary(lib, tmp_path):
     assert sid not in parts[0] and sid.replace("-", "") not in parts[0]
 
 
+# ── /summary with no id: this server's most recent session (cpc) ──────
+
+
+def test_latest_notice_names_the_session_and_how_to_pick_another(lib, tmp_path):
+    _earlier_fixture(lib, tmp_path)
+    late = _night_13(tmp_path)[1]
+    sid = sessions.ensure_session_id(late)
+    notice = session_summary.latest_notice(lib, late)
+    assert "No session id given" in notice and "most recent session" in notice
+    assert "**Return to Night City, Tuesday, October 13, 2026**" in notice
+    assert "`/summary` with its id from the dashboard" in notice
+    assert sid not in notice and sid.replace("-", "") not in notice
+
+
+def test_latest_notice_without_a_campaign_names_the_day(lib, tmp_path):
+    txt = tmp_path / "2026-10-20_19-00-00.txt"
+    txt.write_text("[19:01:00] A (B) [1]: hi\n", encoding="utf-8")
+    sessions.write_meta(
+        txt, sessions.SessionMeta(session_day="2026-10-20", guild_id=555)
+    )
+    assert "**Tuesday, October 20, 2026**" in session_summary.latest_notice(lib, txt)
+    # an untagged file still gets a plain notice, never a crash
+    bare = tmp_path / "2026-10-21_19-00-00.txt"
+    bare.write_text("x\n", encoding="utf-8")
+    assert "the newest recording" in session_summary.latest_notice(lib, bare)
+
+
+def _summary_command_ast():
+    import ast
+
+    tree = ast.parse(_main_source())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "summary":
+            return node
+    raise AssertionError("no summary command in main.py")
+
+
+def test_summary_says_an_empty_id_means_the_most_recent_session():
+    """Discord shows these texts while the command is typed, so the
+    default is clear before it runs. Discord caps both at 100 characters."""
+    import ast
+
+    fn = _summary_command_ast()
+    (deco,) = [d for d in fn.decorator_list if isinstance(d, ast.Call)]
+    kw = {k.arg: k.value for k in deco.keywords}
+    command_text = ast.literal_eval(kw["description"])
+    option = next(a for a in fn.args.args if a.arg == "session_id").annotation
+    okw = {k.arg: k.value for k in option.keywords}
+    option_text = ast.literal_eval(okw["description"])
+    assert ast.literal_eval(okw["required"]) is False
+    assert ast.literal_eval(okw["default"]) is None
+    for text in (command_text, option_text):
+        assert "most recent" in text and len(text) <= 100, text
+
+
+def test_summary_without_an_id_takes_the_servers_most_recent_session():
+    src = _main_source()
+    cmd = src[src.index('name="summary"') : src.index('name="disconnect"')]
+    with_id = cmd[cmd.index("if session_id and session_id.strip():") :]
+    with_id = with_id[: with_id.index("else:")]
+    assert "session_summary.find" in with_id  # an id is still checked, fail closed
+    no_id = cmd[cmd.index("# No id:") :]
+    no_id = no_id[: no_id.index("await _deliver_summary(")]
+    # the same session /ask, /recap and /transcript use
+    assert "bot.session_file_for_export(ctx.guild_id)" in no_id
+    assert "session_summary.NO_SESSION_YET" in no_id
+    assert "session_summary.latest_notice(" in no_id
+    # the notice leads the first reply, before the summary is written
+    first_reply = no_id[no_id.index("await ctx.followup.send(\n            notice") :]
+    assert "ephemeral=True" in first_reply
+
+
 def test_a_summary_that_runs_long_is_still_one_message(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     first = _night_13(tmp_path)[0]
