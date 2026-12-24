@@ -17,6 +17,7 @@ import hmac
 import os
 import re
 import secrets
+import unicodedata
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -208,8 +209,17 @@ def new_session_id() -> str:
 
 
 def normalize_session_id(value) -> str:
-    """The id as compared: upper case, without dashes or spaces."""
-    return "".join(c for c in str(value or "").upper() if c.isalnum())
+    """The id as compared: upper case, letters and digits only. NFKC
+    first, so full-width characters a phone keyboard may produce become
+    ASCII. Any other non-ASCII letter or digit makes it no id at all (''):
+    an id never has one, and hmac.compare_digest refuses non-ASCII text,
+    which made a typed 'Ä' crash /summary instead of reporting an unknown
+    id (discord-transcript-bot-yj6)."""
+    text = unicodedata.normalize("NFKC", str(value or "")).upper()
+    kept = [c for c in text if c.isalnum()]
+    if not all(c.isascii() for c in kept):
+        return ""
+    return "".join(kept)
 
 
 def ensure_session_id(transcript_path) -> Optional[str]:
@@ -538,7 +548,11 @@ def story_night_files(transcript_path) -> list:
     That can be wider than ``session_files`` (same key), e.g. a night
     where one recording names the campaign and another only the game and
     group. Whoever caches something per earlier session (src/recaps.py)
-    must use this set, or /ask will not find it (roborev #7146)."""
+    must use this set, or /ask will not find it (roborev #7146). It always
+    includes the recordings with the same key, which matters when none
+    names a campaign or a game and group: ``_same_story`` is then False
+    even for a recording with itself, and /summary read one recording of
+    the session (discord-transcript-bot-60n)."""
     target = Path(transcript_path)
     meta = read_meta(target)
     if meta is None:
@@ -546,10 +560,9 @@ def story_night_files(transcript_path) -> list:
     out = []
     for txt in sorted(target.parent.glob("*.txt")):
         other = read_meta(txt)
-        if (
-            other is not None
-            and other.session_day == meta.session_day
-            and _same_story(meta, other)
+        if other is not None and (
+            other.key == meta.key
+            or (other.session_day == meta.session_day and _same_story(meta, other))
         ):
             out.append(txt)
     return out or [target]

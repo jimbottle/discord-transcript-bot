@@ -20,6 +20,7 @@ one function that calls a model, and nothing calls it on its own
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -230,11 +231,14 @@ def load(files) -> Optional[Recap]:
     )
 
 
-def save(files, recap: Recap) -> Path:
+def save(files, recap: Recap, prints: Optional[list] = None) -> Path:
+    """Cache ``recap`` beside the session's first recording. ``prints`` is
+    the :func:`fingerprint` the recap was written from; taken now when
+    omitted, which is right only if the files cannot have changed since."""
     path = recap_path(files)
     payload = {
         "schema": SCHEMA,
-        "files": fingerprint(files),
+        "files": prints if prints is not None else fingerprint(files),
         "generated_at": recap.generated_at,
         "model": recap.model,
         "topics": recap.topics,
@@ -295,9 +299,27 @@ def parse(answer: str):
         topics = topics[: cut if cut > 0 else TOPICS_MAX_CHARS].rstrip(", ")
     return (
         topics,
-        "\n".join(parts["summary"]).strip(),
-        "\n".join(parts["recap"]).strip(),
+        _section(parts["summary"]),
+        _section(parts["recap"]),
     )
+
+
+# A line that is only a horizontal rule: ---, ***, ___ or ===, spaced or not.
+_RULE_LINE = re.compile(r"\s*([-*_=])(\s*\1){2,}\s*")
+
+
+def _section(lines: list) -> str:
+    """A section's text without the blank and horizontal-rule lines at its
+    edges. Models often put a rule between SUMMARY and RECAP; left in, it
+    became the summary's last line, so the closing Rewards line was not
+    found, was trimmed with the story and the post ended in '---'
+    (discord-transcript-bot-buh)."""
+    lines = list(lines)
+    while lines and (not lines[-1].strip() or _RULE_LINE.fullmatch(lines[-1])):
+        lines.pop()
+    while lines and (not lines[0].strip() or _RULE_LINE.fullmatch(lines[0])):
+        lines.pop(0)
+    return "\n".join(lines).strip()
 
 
 # How the summary generator may use the campaign's notes and earlier
@@ -351,6 +373,12 @@ def generate(files, *, header: str = "", style: str = "", lib=None, ask=None) ->
         from src.llm import provider
 
         ask = provider.ask
+    # Before the transcript is read: a recording that grows during the
+    # model call must not look covered by this recap. Taken after, the
+    # grown file's size matched and load() served the recap as current
+    # (discord-transcript-bot-hms). A line landing between this and the
+    # read only makes the recap look stale, which is safe.
+    prints = fingerprint(files)
     body = sessions.model_text(sessions.join(files)).strip()
     if not body:
         raise RecapError("nothing was transcribed in this session")
@@ -376,7 +404,7 @@ def generate(files, *, header: str = "", style: str = "", lib=None, ask=None) ->
         model=result.model,
         generated_at=datetime.now().isoformat(timespec="seconds"),
     )
-    save(files, recap)
+    save(files, recap, prints)
     return recap
 
 

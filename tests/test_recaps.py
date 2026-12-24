@@ -160,6 +160,24 @@ def test_generate_writes_a_recap_beside_the_first_recording(lib, tmp_path):
     assert recaps.load(list(reversed(files))) == recap
 
 
+def test_a_recording_that_grows_during_the_model_call_makes_the_recap_stale(
+    lib, tmp_path
+):
+    """The fingerprint was taken after the model answered, so a line
+    written meanwhile looked covered (discord-transcript-bot-hms)."""
+    _earlier_fixture(lib, tmp_path)
+    files = _night_13(tmp_path)
+    inner = _fake_ask()
+
+    def ask(*args, **kwargs):
+        with open(files[-1], "a") as fh:
+            fh.write("[2026-10-13 23:59:00] [371] Kade (Vex): one more thing\n")
+        return inner(*args, **kwargs)
+
+    recaps.generate(files, ask=ask)
+    assert recaps.load(files) is None
+
+
 def test_a_recap_is_dropped_when_the_session_changes(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     files = _night_13(tmp_path)
@@ -457,3 +475,22 @@ def test_parse_keeps_the_rewards_with_their_own_parts():
     assert summary.endswith("Rewards: everyone: 180 IP")
     assert text.startswith("At 9:00 PM") and text.endswith("everyone got 180 IP")
     assert "REWARDS AND CHARACTER CHANGES:" in text
+
+
+@pytest.mark.parametrize("rule", ["---", "***", "___", "- - -", "==="])
+def test_parse_drops_a_rule_between_the_sections(rule):
+    """A rule left at the end of the summary hid the Rewards line from
+    split_rewards (discord-transcript-bot-buh)."""
+    answer = (
+        f"TOPICS: the convoy\n\n{rule}\n\nSUMMARY:\nThey hit the convoy.\n"
+        f"Rewards: everyone: 180 IP\n\n{rule}\n\nRECAP:\n{rule}\n"
+        f"At 9:00 PM they hit the convoy.\n{rule}"
+    )
+    _, summary, text = recaps.parse(answer)
+    assert summary == "They hit the convoy.\nRewards: everyone: 180 IP"
+    assert text == "At 9:00 PM they hit the convoy."
+
+
+def test_parse_keeps_a_rule_inside_a_section():
+    _, summary, _ = recaps.parse("SUMMARY:\nPart one.\n---\nPart two.\nRECAP:\nx")
+    assert summary == "Part one.\n---\nPart two."
