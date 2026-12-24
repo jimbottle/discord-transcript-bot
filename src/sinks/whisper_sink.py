@@ -17,6 +17,7 @@ from discord.sinks.core import Filters, Sink, default_filters
 from openai import OpenAI
 
 from src.asr import selection
+from src.asr.base import NormalizedSegment
 from src.session_capture import SessionCapture
 
 # Model id + device/precision + engine selection now live in src/asr/selection.py
@@ -219,6 +220,25 @@ LOOP_MIN_KEPT_WORDS = 2
 
 def _loop_word(word: str) -> str:
     return re.sub(r"[^\w']", "", word.lower())
+
+
+def _window_metrics(seg):
+    return tuple(
+        getattr(seg, key, None)
+        for key in ("no_speech_prob", "avg_logprob", "compression_ratio")
+    )
+
+
+def _same_window_runs(segments):
+    """Split segments into runs of consecutive ones with identical quality
+    metrics (see ``WhisperSink._segments_text``)."""
+    runs = []
+    for seg in segments:
+        if runs and _window_metrics(runs[-1][-1]) == _window_metrics(seg):
+            runs[-1].append(seg)
+        else:
+            runs.append([seg])
+    return runs
 
 
 def text_before_loop(text: str) -> str:
@@ -632,6 +652,32 @@ class WhisperSink(Sink):
             return ""
         return text
 
+    def _segments_text(self, segments) -> str:
+        """The kept text of a decode's segments. Consecutive segments that
+        carry identical quality metrics came from one decoding window:
+        mlx_whisper copies the window's avg_logprob, compression_ratio and
+        no_speech_prob onto every segment of it, and a clip is one window.
+        When such a window is repetitive, its segments are judged as one
+        text, so the words said before a loop survive even when Whisper put
+        them in a segment of their own; judged alone, that segment had the
+        loop's compression ratio, no loop to cut, and was dropped with it
+        (discord-transcript-bot-x5i). Otherwise each segment is judged on
+        its own, as before."""
+        out = []
+        for group in _same_window_runs(segments):
+            cr = getattr(group[0], "compression_ratio", 1.0) or 1.0
+            if len(group) > 1 and cr > WHISPER_DROP_COMPRESSION_RATIO:
+                joined = NormalizedSegment(
+                    text="".join(getattr(g, "text", "") or "" for g in group),
+                    no_speech_prob=getattr(group[0], "no_speech_prob", 0.0) or 0.0,
+                    avg_logprob=getattr(group[0], "avg_logprob", 0.0) or 0.0,
+                    compression_ratio=cr,
+                )
+                out.append(self._segment_text(joined))
+            else:
+                out.extend(self._segment_text(g) for g in group)
+        return "".join(out)
+
     def _accept_segment(self, seg):
         """Whether any of one segment's text is kept (see ``_segment_text``)."""
         return bool(self._segment_text(seg))
@@ -704,7 +750,7 @@ class WhisperSink(Sink):
         # Keep only the segments that pass the per-segment filter
         # (silence / low confidence / repetition / known artifact) rather
         # than everything the engine emitted.
-        text = "".join(self._segment_text(s) for s in result.segments)
+        text = self._segments_text(result.segments)
         logger.info(f"Transcription: {text}")
         return text
 
