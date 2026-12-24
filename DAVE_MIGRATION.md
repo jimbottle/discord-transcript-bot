@@ -169,7 +169,7 @@ Update `requirements.txt` to pin the new version.
 Test that the bot can `/connect` to a voice channel without 4017 errors. DAVE send is available in v2.8.0rc1: `pip install py-cord==2.8.0rc1`.
 
 ### Step 3: Verify voice receive / recording
-Test that `/scribe` produces transcriptions. This depends on PR #3159 being merged and released. To test early, install the pinned commit, the #3159 merge commit (the `fix/voice-rec-2` branch itself was deleted on merge): `pip install git+https://github.com/Pycord-Development/pycord@9f7dd1656b8a52910abfc7162c140ab0ac76203c`, or `uv sync`, which installs it from `uv.lock`. Key areas to check:
+Test that `/scribe` produces transcriptions. This depends on PR #3159 being merged and released. To test early, install the pinned commit, the #3159 merge commit (the `fix/voice-rec-2` branch itself was deleted on merge): `./venv/bin/pip install git+https://github.com/Pycord-Development/pycord@9f7dd1656b8a52910abfc7162c140ab0ac76203c`, into `./venv`, which `make start` runs (a plain `uv sync` installs into `.venv` instead). `./venv/bin/python -c 'import discord; print(discord.__version__)'` then shows the new build. Key areas to check:
 - `WhisperSink.write()` receives decrypted audio bytes (src/sinks/whisper_sink.py)
 - Audio data decodes properly through opus (no `OpusError: corrupted stream`)
 - Transcription output matches pre-DAVE quality
