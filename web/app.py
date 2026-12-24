@@ -105,6 +105,21 @@ def _require_csrf_header():
         abort(403)
 
 
+def _json_object(form=False):
+    """The posted JSON object; {} (or the form fields, with form=True)
+    when the body is not JSON. A JSON body that is not an object (a list,
+    a string) is answered 400 here: every caller reads it with .get, which
+    failed with a 500."""
+    data = request.get_json(silent=True)
+    if data is None:
+        return request.form if form else {}
+    if not isinstance(data, dict):
+        response = jsonify({"error": "the request body must be a JSON object"})
+        response.status_code = 400
+        abort(response)
+    return data
+
+
 @app.route("/")
 def index():
     transcripts = list_transcripts()[:5]
@@ -164,7 +179,7 @@ def delete_transcript_route(filename):
     is deleted (the page's Yes button sends it). Refuses (409) while the
     bot is still writing the file."""
     _require_csrf_header()
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     if data.get("confirm") is not True:
         return jsonify({"error": "confirmation required"}), 400
     if transcript_path(filename) is None:
@@ -192,7 +207,7 @@ def retag_transcript(filename):
     path = transcript_path(filename)
     if path is None:
         return jsonify({"error": "transcript not found"}), 404
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     fields = {}
     for key in ("campaign", "group", "game"):
         v = data.get(key)
@@ -258,7 +273,7 @@ def create_campaign():
     201 with the campaign; 400 with why not (empty or taken name, unknown
     game or group)."""
     _require_csrf_header()
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     fields = {}
     for key in ("name", "game", "group"):
         v = data.get(key)
@@ -303,7 +318,7 @@ def ask_session():
     yet, 502 Anthropic said no (``AskFailed.user_message``), 503 no key.
     """
     _require_csrf_header()
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     question = str(data.get("question") or "").strip()
     if not question:
         return jsonify({"error": "question is required"}), 400
@@ -493,7 +508,7 @@ def lore_ask():
     campaign's notes. Same status codes as /ask; recorded in the question
     history as source ``dashboard-lore``."""
     _require_csrf_header()
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     question = str(data.get("question") or "").strip()
     if not question:
         return jsonify({"error": "question is required"}), 400
@@ -636,7 +651,7 @@ def _parse_user_id(raw):
 @app.route("/roster/entry", methods=["POST"])
 def roster_upsert():
     _require_csrf_header()
-    data = request.get_json(silent=True) or request.form
+    data = _json_object(form=True)
     uid = _parse_user_id(data.get("user_id"))
     if uid is None:
         return jsonify({"error": "user_id must be a positive integer"}), 400
@@ -658,7 +673,7 @@ def roster_upsert():
 @app.route("/roster/entry/delete", methods=["POST"])
 def roster_delete():
     _require_csrf_header()
-    data = request.get_json(silent=True) or request.form
+    data = _json_object(form=True)
     uid = _parse_user_id(data.get("user_id"))
     if uid is None:
         return jsonify({"error": "user_id must be a positive integer"}), 400

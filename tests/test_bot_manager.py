@@ -312,6 +312,81 @@ def test_a_late_exit_keeps_the_files_of_a_bot_started_since(monkeypatch, tmp_pat
     assert health.exists() and state.exists()
 
 
+def test_status_reads_the_stopping_pid_once(monkeypatch, tmp_path):
+    """Stop's wait loop clears _stopping_pid from another thread the moment
+    the bot exits. Landing between two reads in status(), it made the
+    second read None and os.kill(None, 0) raised: a 500 on the poll."""
+
+    class ClearedAfterEachRead(BotManager):
+        pending = None
+
+        @property
+        def _stopping_pid(self):
+            value, self.pending = self.pending, None
+            return value
+
+        @_stopping_pid.setter
+        def _stopping_pid(self, value):
+            self.pending = value
+
+    monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(tmp_path / "h.json"))
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(tmp_path / "s.json"))
+    bm = ClearedAfterEachRead()
+    bm._stopping_pid = 4321
+    asked = []
+    monkeypatch.setattr(bm, "_exited", lambda p: asked.append(p) or True)
+    assert bm.status() == {"status": "stopped", "pid": None, "external": False}
+    assert asked == [4321]
+
+
+def test_each_start_gets_a_fresh_stderr_log(monkeypatch, tmp_path):
+    """bot_stderr.log was appended to forever, and a crash showed the last
+    run's output along with this one's. Each start keeps the previous
+    run's as bot_stderr.log.1 and reports only its own."""
+    monkeypatch.setattr(bm_mod, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(tmp_path / "h.json"))
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(tmp_path / "s.json"))
+    log = tmp_path / ".logs" / "bot_stderr.log"
+    log.parent.mkdir()
+    log.write_text("Traceback: the last run\n")
+
+    class Crashed:
+        pid = 999
+
+        def poll(self):
+            return 1
+
+    def popen(cmd, stderr=None, **k):
+        stderr.write("ModuleNotFoundError: this run\n")
+        stderr.flush()
+        return Crashed()
+
+    bm = BotManager()
+    _procs(monkeypatch, bm, {})  # no other bot, if start() looks for one
+    monkeypatch.setattr(bm_mod.subprocess, "Popen", popen)
+    try:
+        assert bm.start() is True
+        s = bm.status()
+    finally:
+        bm._close_stderr_fh()
+    assert s["status"] == "crashed"
+    assert s["error"] == "ModuleNotFoundError: this run\n"
+    assert (log.parent / "bot_stderr.log.1").read_text() == "Traceback: the last run\n"
+
+
+def test_stderr_tail_is_read_from_the_end_of_the_file(tmp_path):
+    log = tmp_path / "bot_stderr.log"
+    log.write_bytes(b"x" * 1_000_000 + "\nlast line \u2713\n".encode())
+    bm = BotManager()
+    bm._stderr_log = str(log)
+    tail = bm._read_stderr()
+    assert len(tail) == 2000 and tail.endswith("\nlast line \u2713\n")
+    log.write_text("short\n")
+    assert bm._read_stderr() == "short\n"
+    log.unlink()
+    assert bm._read_stderr() is None
+
+
 def test_stop_external_concurrent_requests_signal_once(monkeypatch, tmp_path):
     """Two Stop requests at once (two tabs): one SIGINT."""
     import threading
