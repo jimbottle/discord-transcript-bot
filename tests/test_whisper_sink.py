@@ -1189,3 +1189,31 @@ def test_speaker_accumulates_chunks_and_span():
     spk.add_chunk(b"bb", 12.5)
     assert spk.chunk_count == 2 and spk.span_s == 2.5 and spk.data == [b"aa", b"bb"]
     assert spk.first_word == 10.0 and spk.last_word == 12.5
+
+
+# ── pending work for the stall watchdog (discord-transcript-bot-aw7) ──
+
+
+def test_pending_work_reports_a_decode_that_never_returns(tmp_path, monkeypatch):
+    """A hung decode keeps the voice queue empty; the sink must still say
+    that work is waiting and since when."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    assert sink.pending_work() == (0, None)
+    release = threading.Event()
+    monkeypatch.setattr(sink, "transcribe", lambda speaker: release.wait(5) and "")
+    sink.last_result_at = time.time() - 600  # a quiet spell before it
+    before = time.time()
+    spk = _spk(1)
+    spk.chunk_count = 5
+    sink.speakers.append(spk)
+    sink._submit_speaker(spk)
+    count, since = sink.pending_work()
+    assert count == 1
+    assert since >= before  # from when it went busy, not the old result
+    assert sink.voice_queue.qsize() == 0
+    release.set()
+    deadline = time.time() + 5
+    while sink.pending_work()[0] and time.time() < deadline:
+        time.sleep(0.01)
+    assert sink.pending_work() == (0, None)
+    sink.close()

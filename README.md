@@ -155,7 +155,7 @@ Pull requests are welcome. Install the hooks once (`make hooks`), run `make pref
 
 ### Releasing
 
-`scripts/release.sh X.Y.Z` on a clean, green `main` bumps `project.version` in `pyproject.toml`, prepends the release to [CHANGELOG.md](CHANGELOG.md) from the commits with git-cliff, commits `chore(release): vX.Y.Z` and pushes a signed tag; the `release` workflow creates the GitHub Release.
+`main` only accepts pull requests, so a release takes two steps. `scripts/release.sh X.Y.Z` on a clean, green `main` creates `release/vX.Y.Z`, bumps `project.version` in `pyproject.toml` (and `uv.lock` with it), prepends the release to [CHANGELOG.md](CHANGELOG.md) from the commits with git-cliff, commits `chore(release): vX.Y.Z` and opens a pull request. Once that is squash-merged, `scripts/release.sh --tag X.Y.Z` on an up-to-date `main` pushes a signed tag on the merge commit; the `release` workflow creates the GitHub Release.
 
 ## Attribution
 

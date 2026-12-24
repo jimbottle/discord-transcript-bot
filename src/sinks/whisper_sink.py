@@ -338,6 +338,12 @@ class WhisperSink(Sink):
         # return while _on_transcribed is still writing (roborev #6410).
         self._inflight = 0
         self._inflight_cv = threading.Condition()
+        # When the pipeline last went from idle (nothing in flight) to busy.
+        # The stall watchdog measures a wait from here or from the last
+        # result, whichever is later: a hung decode keeps the voice queue
+        # empty, so queue depth alone never shows it
+        # (discord-transcript-bot-aw7).
+        self.busy_since = None
 
         # Per-session transcript file. Path is fixed at construction so all
         # utterances from this sink land in the same file, but the handle is
@@ -835,6 +841,8 @@ class WhisperSink(Sink):
         # Counted before submit so teardown can never observe "nothing in
         # flight" between the submit and the callback registration.
         with self._inflight_cv:
+            if self._inflight == 0:
+                self.busy_since = time.time()
             self._inflight += 1
         try:
             future = self.executor.submit(self.transcribe, speaker)
@@ -855,6 +863,18 @@ class WhisperSink(Sink):
         with self._inflight_cv:
             self._inflight -= 1
             self._inflight_cv.notify_all()
+
+    def pending_work(self):
+        """``(count, waiting_since)`` for the stall watchdog: how many
+        transcriptions are submitted and not yet committed, and since when
+        the oldest of them has gone without any result, i.e. the later of
+        the last result and the moment the pipeline went busy. ``(0, None)``
+        when nothing is in flight. Read-only."""
+        with self._inflight_cv:
+            if self._inflight <= 0:
+                return 0, None
+            since = max(self.last_result_at, self.busy_since or 0.0)
+            return self._inflight, since
 
     def _on_transcribed(self, seq, speaker, future):
         """Done-callback for a detached transcription future. Runs on an
