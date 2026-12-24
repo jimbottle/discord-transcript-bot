@@ -191,13 +191,16 @@ def _parse(text: str, used_model, tokens_in: int, tokens_out: int) -> Verdict:
     it isn't one."""
     try:
         data = json.loads(text)
-        allowed = bool(data["allowed"])
-        category = str(data.get("category") or ("ok" if allowed else "strategy"))
+        allowed = data["allowed"]
+        category = data["category"]
         reason = str(data.get("reason") or "").strip()
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
         raise GuardUnavailable(f"unparseable verdict: {text[:200]!r}") from e
-    if category not in CATEGORIES:
-        category = "ok" if allowed else "strategy"
+    # The schema's types, checked here because a local server need not
+    # enforce response_format: read loosely, "false" was truthy and an
+    # unknown category became "ok", so the check failed open (9n1).
+    if not isinstance(allowed, bool) or category not in CATEGORIES:
+        raise GuardUnavailable(f"verdict outside the schema: {text[:200]!r}")
     if allowed and category != "ok":
         allowed = False  # a named violation wins over a contradictory flag
     if not allowed and category == "ok":
