@@ -16,6 +16,7 @@ from discord.sinks.core import Filters, Sink, default_filters
 from openai import OpenAI
 
 from src.asr import selection
+from src.asr.base import NormalizedSegment
 from src.session_capture import SessionCapture
 
 # Model id + device/precision + engine selection now live in src/asr/selection.py
@@ -220,6 +221,25 @@ def _loop_word(word: str) -> str:
     return re.sub(r"[^\w']", "", word.lower())
 
 
+def _window_metrics(seg):
+    return tuple(
+        getattr(seg, key, None)
+        for key in ("no_speech_prob", "avg_logprob", "compression_ratio")
+    )
+
+
+def _same_window_runs(segments):
+    """Split segments into runs of consecutive ones with identical quality
+    metrics (see ``WhisperSink._segments_text``)."""
+    runs = []
+    for seg in segments:
+        if runs and _window_metrics(runs[-1][-1]) == _window_metrics(seg):
+            runs[-1].append(seg)
+        else:
+            runs.append([seg])
+    return runs
+
+
 def text_before_loop(text: str) -> str:
     """The words said before a repetition loop that runs to the end of
     ``text``, or ``""`` when there is no such loop or fewer than
@@ -300,6 +320,9 @@ class WhisperSink(Sink):
         self.audio_data = {}
         self.running = True  # cleared to stop the voice thread
         self.speakers: List[Speaker] = []  # people with buffered audio
+        # Users whose audio was dropped because max_speakers were already
+        # buffered; each is logged once (discord-transcript-bot-kt4).
+        self._capped_users = set()
         self.voice_queue = Queue()  # (user_id, pcm, arrival time) from write()
         self.executor = ThreadPoolExecutor(max_workers=transcribe_workers())
         self.player_map = {} if player_map is None else player_map
@@ -511,11 +534,34 @@ class WhisperSink(Sink):
             )
             remaining = self._inflight
         if not drained:
+            held = self._commit_held()
             logger.warning(
                 f"{remaining} transcription(s) still running after "
-                f"{self.DRAIN_TIMEOUT_S}s; their text will reach the JSON log "
-                "but not the per-session .txt."
+                f"{self.DRAIN_TIMEOUT_S}s; {held} finished result(s) waiting "
+                "behind them were written now. The running ones' text reaches "
+                "the JSON log only if they finish, never the per-session .txt."
             )
+
+    def _commit_held(self) -> int:
+        """After a drain timeout, write the results that finished but wait
+        in ``_pending_results`` behind a decode that has not returned, in
+        submission order, skipping the missing ones. Without this they
+        never reached the .txt, and reached the JSON log only if the hung
+        decode returned (discord-transcript-bot-6d0). A skipped result that
+        arrives later is written as it comes (see :meth:`_record_result`).
+        Returns how many were written."""
+        with self._commit_lock:
+            held = sorted(self._pending_results)
+            for seq in held:
+                spk, text = self._pending_results.pop(seq)
+                self.last_result_at = time.time()
+                try:
+                    self.write_transcription_log(spk, text)
+                except Exception as e:  # noqa: BLE001 - teardown continues
+                    logger.error(f"Error writing transcription log: {e}")
+            if held:
+                self._next_commit = max(self._next_commit, held[-1] + 1)
+            return len(held)
 
     # Conservative character budget for initial_prompt. Whisper's prompt is
     # ~224-token capped; at ~4 chars/token that's ~900 chars, so this leaves
@@ -630,6 +676,32 @@ class WhisperSink(Sink):
             return ""
         return text
 
+    def _segments_text(self, segments) -> str:
+        """The kept text of a decode's segments. Consecutive segments that
+        carry identical quality metrics came from one decoding window:
+        mlx_whisper copies the window's avg_logprob, compression_ratio and
+        no_speech_prob onto every segment of it, and a clip is one window.
+        When such a window is repetitive, its segments are judged as one
+        text, so the words said before a loop survive even when Whisper put
+        them in a segment of their own; judged alone, that segment had the
+        loop's compression ratio, no loop to cut, and was dropped with it
+        (discord-transcript-bot-x5i). Otherwise each segment is judged on
+        its own, as before."""
+        out = []
+        for group in _same_window_runs(segments):
+            cr = getattr(group[0], "compression_ratio", 1.0) or 1.0
+            if len(group) > 1 and cr > WHISPER_DROP_COMPRESSION_RATIO:
+                joined = NormalizedSegment(
+                    text="".join(getattr(g, "text", "") or "" for g in group),
+                    no_speech_prob=getattr(group[0], "no_speech_prob", 0.0) or 0.0,
+                    avg_logprob=getattr(group[0], "avg_logprob", 0.0) or 0.0,
+                    compression_ratio=cr,
+                )
+                out.append(self._segment_text(joined))
+            else:
+                out.extend(self._segment_text(g) for g in group)
+        return "".join(out)
+
     def _accept_segment(self, seg):
         """Whether any of one segment's text is kept (see ``_segment_text``)."""
         return bool(self._segment_text(seg))
@@ -702,7 +774,7 @@ class WhisperSink(Sink):
         # Keep only the segments that pass the per-segment filter
         # (silence / low confidence / repetition / known artifact) rather
         # than everything the engine emitted.
-        text = "".join(self._segment_text(s) for s in result.segments)
+        text = self._segments_text(result.segments)
         logger.info(f"Transcription: {text}")
         return text
 
@@ -814,7 +886,14 @@ class WhisperSink(Sink):
             speaker = next((s for s in self.speakers if s.user == user_id), None)
             if speaker is not None:
                 speaker.add_chunk(pcm, arrived)
-            elif self.max_speakers < 0 or len(self.speakers) <= self.max_speakers:
+            elif self.max_speakers >= 0 and len(self.speakers) >= self.max_speakers:
+                if user_id not in self._capped_users:
+                    self._capped_users.add(user_id)
+                    logger.warning(
+                        f"Dropping audio from user {user_id}: {self.max_speakers} "
+                        "people are already being buffered (max_speakers)."
+                    )
+            else:
                 names = self.player_map.get(user_id, {})
                 self.speakers.append(
                     Speaker(
@@ -828,10 +907,17 @@ class WhisperSink(Sink):
 
     def _submit_speaker(self, speaker):
         """Hand one speaker's buffer to the executor (detached) and remove it
-        from the active list. Only the insert_voice thread calls this."""
+        from the active list. Only the insert_voice thread calls this.
+
+        A lone chunk (one 20 ms packet, a click or a breath) is too short to
+        transcribe and is dropped. Left in the list, it stayed there: that
+        user's next words were appended to it, stamped with its old time,
+        force-submitted at once as over MAX_SEGMENT_S, and split from the
+        rest of the utterance; it also held a max_speakers place
+        (discord-transcript-bot-kt4)."""
+        self.speakers.remove(speaker)
         if speaker.chunk_count <= 1:
             return
-        self.speakers.remove(speaker)
         seq = self._submit_seq
         self._submit_seq += 1
         # Tag the segment with its submission order before it goes to the
@@ -914,6 +1000,15 @@ class WhisperSink(Sink):
         and can't wedge the pointer).
         """
         with self._commit_lock:
+            if seq < self._next_commit:
+                # Skipped at a drain timeout (_commit_held) and finished
+                # since: write it as it comes rather than hold it forever.
+                self.last_result_at = time.time()
+                try:
+                    self.write_transcription_log(speaker, transcription)
+                except Exception as e:
+                    logger.error(f"Error writing transcription log: {e}")
+                return
             self._pending_results[seq] = (speaker, transcription)
             while self._next_commit in self._pending_results:
                 spk, text = self._pending_results.pop(self._next_commit)

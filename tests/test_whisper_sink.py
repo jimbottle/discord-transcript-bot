@@ -568,6 +568,60 @@ def test_transcribe_audio_keeps_speech_before_a_loop(tmp_path, monkeypatch):
     sink.close()
 
 
+def test_mlx_speech_in_its_own_segment_ahead_of_a_loop_is_kept(tmp_path, monkeypatch):
+    """mlx_whisper gives every segment of a window the window's metrics, so
+    a clean segment ahead of a loop segment carries the loop's compression
+    ratio (discord-transcript-bot-x5i). Built through _normalize_mlx from
+    the shape mlx_whisper returns."""
+    from src.asr.mlx_backend import _normalize_mlx
+
+    window = {"no_speech_prob": 0.01, "avg_logprob": -0.4, "compression_ratio": 3.1}
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    sink._backend = _fake_backend(
+        _normalize_mlx(
+            [
+                {"text": " I swing at the goblin,", **window},
+                {"text": " wait wait wait wait wait wait wait", **window},
+            ]
+        )
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == " I swing at the goblin,"
+    sink.close()
+
+
+def test_a_window_that_is_all_loop_is_still_dropped(tmp_path, monkeypatch):
+    window = {"compression_ratio": 6.0, "avg_logprob": -0.3, "no_speech_prob": 0.1}
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" race race race race", **window),
+            NormalizedSegment(text=" race race race race", **window),
+        ]
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == ""
+    sink.close()
+
+
+def test_clean_segments_of_one_window_are_judged_one_by_one(tmp_path, monkeypatch):
+    """Below the repetition threshold nothing is joined, so the per-segment
+    artifact check still drops a lone artifact segment."""
+    window = {"compression_ratio": 1.2, "avg_logprob": -0.2, "no_speech_prob": 0.05}
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    seen = []
+    monkeypatch.setattr(
+        sink, "_segment_text", lambda seg: seen.append(seg.text) or seg.text
+    )
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" We hit the van.", **window),
+            NormalizedSegment(text=" Then we ran.", **window),
+        ]
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == " We hit the van. Then we ran."
+    assert seen == [" We hit the van.", " Then we ran."]
+    sink.close()
+
+
 # ── Decode params + batched CPU inference reach the model
 #    (discord-transcript-bot-std / discord-transcript-bot-ob3) ──
 
@@ -1189,6 +1243,94 @@ def test_speaker_accumulates_chunks_and_span():
     spk.add_chunk(b"bb", 12.5)
     assert spk.chunk_count == 2 and spk.span_s == 2.5 and spk.data == [b"aa", b"bb"]
     assert spk.first_word == 10.0 and spk.last_word == 12.5
+
+
+# ── results held behind a hung decode (discord-transcript-bot-6d0) ──
+
+
+def test_results_held_behind_a_hung_decode_are_written_at_the_drain_timeout(
+    tmp_path, monkeypatch
+):
+    """Clip 0 never returns; clips 1 and 2 finish and wait behind it. At
+    the drain timeout they must be written, not dropped with the .txt."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink.DRAIN_TIMEOUT_S = 0.1
+    written = []
+    monkeypatch.setattr(
+        sink,
+        "write_transcription_log",
+        lambda spk, text: written.append((spk.user, text)),
+    )
+    with sink._inflight_cv:
+        sink._inflight += 3  # as _submit_speaker would for seqs 0, 1, 2
+    sink._on_transcribed(1, _spk(1), _done_future("one"))
+    sink._on_transcribed(2, _spk(2), _done_future("two"))
+    assert written == [], "held behind seq 0"
+    sink._wait_for_inflight()
+    assert written == [(1, "one"), (2, "two")]
+    # the hung decode finishes later: written as it comes, not held forever
+    sink._on_transcribed(0, _spk(0), _done_future("zero"))
+    assert written == [(1, "one"), (2, "two"), (0, "zero")]
+    # and later work still commits in order
+    sink._on_transcribed(3, _spk(3), _done_future("three"))
+    assert written[-1] == (3, "three")
+    sink.close()
+
+
+# ── a lone chunk is dropped, not kept (discord-transcript-bot-kt4) ──
+
+
+def test_a_lone_chunk_does_not_glue_onto_the_next_utterance(tmp_path, monkeypatch):
+    """One packet, then a pause, then real speech: the speech must be one
+    segment stamped with its own time, not the packet's."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink.SILENCE_GAP_S = 0.2
+    submitted = []
+    monkeypatch.setattr(
+        sink,
+        "transcribe",
+        lambda spk: submitted.append((spk.user, spk.first_word, spk.chunk_count)) or "",
+    )
+    old = time.time() - 600
+    sink.voice_queue.put_nowait([1, b"aa", old])  # a lone click, long ago
+    sink.running = True
+    th = threading.Thread(target=sink.insert_voice, daemon=True)
+    th.start()
+    deadline = time.time() + 2
+    while sink.speakers and time.time() < deadline:
+        time.sleep(0.02)
+    assert sink.speakers == [], "a paused lone chunk must leave the buffer"
+    start = time.time()
+    for _ in range(10):
+        sink.voice_queue.put_nowait([1, b"bb", time.time()])
+    deadline = time.time() + 3
+    while not submitted and time.time() < deadline:
+        time.sleep(0.02)
+    sink.running = False
+    th.join(timeout=2)
+    assert len(submitted) == 1
+    user, first_word, chunks = submitted[0]
+    assert user == 1 and chunks == 10
+    assert first_word >= start - 0.01
+    sink.close()
+
+
+def test_max_speakers_is_a_cap_and_a_dropped_speaker_is_logged_once(
+    tmp_path, monkeypatch, caplog
+):
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink.max_speakers = 2
+    t = time.time()
+    for uid in (1, 2, 3, 3):
+        sink.voice_queue.put_nowait([uid, b"aa", t])
+    with caplog.at_level("WARNING", logger=ws.logger.name):
+        sink._drain_voice_queue()
+    assert [s.user for s in sink.speakers] == [1, 2]
+    drops = [
+        r for r in caplog.records if "Dropping audio from user 3" in r.getMessage()
+    ]
+    assert len(drops) == 1
+    sink.close()
 
 
 # ── pending work for the stall watchdog (discord-transcript-bot-aw7) ──
