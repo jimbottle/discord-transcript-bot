@@ -131,7 +131,17 @@ const STOP_URL = "{{ url_for('bot_stop') }}";
 // must not re-open a panel the user collapsed in those first seconds.
 let healthWasDegraded = {{ 'true' if (bot_status.checks and (bot_status.checks.values() | selectattr('ok') | list | length) < (bot_status.checks | length)) else 'false' }};
 
+// The status the last refused Start was answered with: once the bot's
+// status moves on, the refusal no longer applies (roborev #9090).
+let refusedAt = null;
+
 function renderStatus(data) {
+    if (refusedAt !== null && data.status !== refusedAt) {
+        const error = document.getElementById("bot-action-error");
+        error.textContent = "";
+        error.style.display = "none";
+        refusedAt = null;
+    }
     const badge = document.getElementById("status-badge");
     const checkList = document.getElementById("health-checks");
     const startBtn = document.getElementById("btn-bot-start");
@@ -232,6 +242,7 @@ async function postBotAction(url, button) {
         const error = document.getElementById("bot-action-error");
         error.textContent = res.ok ? "" : (data.error || "");
         error.style.display = error.textContent ? "" : "none";
+        refusedAt = error.textContent ? (data.status || null) : null;
         if (data.status) renderStatus(data);
     } catch (e) {
         console.error("Bot action error:", e);

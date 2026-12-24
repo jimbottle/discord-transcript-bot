@@ -12,7 +12,7 @@ from discord.sinks.errors import RecordingException
 from src import campaigns, player_map_store, sessions
 from src.bot import command_errors
 from src.bot.health import HealthCheck
-from src.sinks.whisper_sink import WhisperSink
+from src.sinks.whisper_sink import WhisperSink, decode_returned
 
 # "openai" sends audio to the Whisper API; anything else means the local
 # engine chosen in src/asr/selection.py.
@@ -96,6 +96,26 @@ def _sample_cpu_pct(obj):
     obj._cpu_sample = (now_cpu, now_wall)
     obj._last_cpu_pct = pct
     return pct
+
+
+def _stall_warning(gid) -> str:
+    """The heartbeat's warning for a stalled recording. Before any decode
+    has returned in this run, a long wait is usually a cold model cache
+    downloading its weights (minutes), which /stop cannot speed up
+    (roborev #9098)."""
+    if not decode_returned():
+        return (
+            f"Recording STALLED for guild {gid}: the first transcription of "
+            f"this run has taken >{STALL_OUTPUT_AGE_S}s. If the startup check "
+            "warned that the model cache was cold, it is still downloading "
+            "the weights (make prewarm avoids this); otherwise the sink may "
+            "be stuck: try /stop then /scribe, or restart the bot."
+        )
+    return (
+        f"Recording STALLED for guild {gid}: audio is waiting but no "
+        f"transcription has finished in >{STALL_OUTPUT_AGE_S}s — the sink "
+        "may be wedged. Try /stop then /scribe, or restart the bot."
+    )
 
 
 def _library():
@@ -254,13 +274,7 @@ class VoloBot(discord.Bot):
             try:
                 await asyncio.sleep(HEARTBEAT_INTERVAL_S)
                 for gid in self._write_runtime_state():
-                    logger.warning(
-                        f"Recording STALLED for guild {gid}: audio is waiting "
-                        f"but no transcription has finished in "
-                        f">{STALL_OUTPUT_AGE_S}s — "
-                        "the sink may be wedged. Try /stop then /scribe, or "
-                        "restart the bot."
-                    )
+                    logger.warning(_stall_warning(gid))
                 cpu_alert = getattr(self, "_cpu_alert", None)
                 if cpu_alert:
                     logger.warning(cpu_alert)
