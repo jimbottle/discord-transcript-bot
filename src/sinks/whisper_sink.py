@@ -1106,8 +1106,8 @@ class WhisperSink(Sink):
         # silent audio; that case is bounded by the
         # `len(pcm) > self.data_length` trim further down, not dropped.
 
-        # Pycord's DAVE-capable voice receive (2.7+, the fix/voice-rec-2
-        # pin) hands us a VoiceData object (already decrypted + decoded)
+        # Pycord's DAVE-capable voice receive (PR #3159, the pinned
+        # commit) hands us a VoiceData object (already decrypted + decoded)
         # instead of raw PCM bytes, and passes the User/Member as `user`
         # instead of the integer ID. Normalize both back to the
         # (bytes, int-id) contract the queue / player_map / transcript

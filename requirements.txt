@@ -1,9 +1,8 @@
-# Discord client with voice receive (DAVE). Pinned to a commit of PR #3159's
-# branch, fix/voice-rec-2: the one every live session has run on. The branch
-# was deleted when the PR merged (2026-12-07), so it must be a SHA, never the
-# branch name. Move to a release that contains #3159 (2.9.0) only after a live
-# /scribe check (see DAVE_MIGRATION.md).
-py-cord[voice] @ git+https://github.com/Pycord-Development/pycord@a61fdc9bb986df4143a7819693ac56936bb968ef
+# Discord client with voice receive (DAVE). Pinned to 9f7dd16, the commit that
+# merged PR #3159 into Pycord master (2026-12-07); no release contains it yet
+# (latest 2.8.1). Always a SHA, never a branch name. Moving the pin needs a live
+# /connect + /scribe + /stop check first (see DAVE_MIGRATION.md).
+py-cord[voice] @ git+https://github.com/Pycord-Development/pycord@9f7dd1656b8a52910abfc7162c140ab0ac76203c
 
 # Configuration: .env loading and the roster / library YAML files.
 python-dotenv
