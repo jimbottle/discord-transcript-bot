@@ -46,7 +46,11 @@ group, game, campaign, Discord server and channel, start time, and the **session
 That is the local date with a 6am cutoff (`SESSION_DAY_CUTOFF_HOUR`), so a restart after
 midnight still belongs to the night it started. Recordings with the same campaign and
 session day are one session: restarting the bot splits the transcript into files but not
-the session. `/ask`, in Discord and on the dashboard, reads every recording of the session,
+the session. Without a campaign, the group stands in for it, else the voice channel, so
+two tables sharing a server never become one session. When groups are bound to voice
+channels, `/summary`, `/ask`, `/recap`, `/transcript` and `/generate_pdf` without an id
+take the latest session of the table whose channel you are in (your voice channel, else
+the channel you typed in). `/ask`, in Discord and on the dashboard, reads every recording of the session,
 oldest first with a `--- recording resumed at HH:MM:SS ---` line between them, and is told
 the game, campaign, group and date, and that the line marks a break in the recording, not
 an event in the game.

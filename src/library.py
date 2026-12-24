@@ -130,6 +130,21 @@ class Library:
             return None, None
         return group.id, group.active_campaign
 
+    def channel_group(self, channel_id=None) -> Optional[str]:
+        """The group that lists ``channel_id`` in its ``discord_channels``,
+        or None. A group bound to the whole server does not count: this
+        tells apart tables that share a server (discord-transcript-bot-5p3)."""
+        if channel_id is None:
+            return None
+        return next(
+            (
+                g.id
+                for g in self.groups.values()
+                if int(channel_id) in g.discord_channels
+            ),
+            None,
+        )
+
     def game_for(self, campaign_id: Optional[str]) -> Optional[str]:
         c = self.campaigns.get(campaign_id) if campaign_id else None
         return c.game if c else None

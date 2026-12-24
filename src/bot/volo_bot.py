@@ -98,6 +98,20 @@ def _sample_cpu_pct(obj):
     return pct
 
 
+def _channel_group(channel_id):
+    """The group bound to ``channel_id`` by ``discord_channels``, or None
+    (no channel, no such group, or an unreadable library)."""
+    if channel_id is None:
+        return None
+    try:
+        from src import library
+
+        return library.load().channel_group(channel_id)
+    except Exception as e:  # noqa: BLE001 - fall back to the whole server
+        logger.debug(f"channel group lookup failed: {e}")
+        return None
+
+
 def _drain_and_close(sink, guild_id: int):
     """Stop a sink's voice thread (draining its transcriptions), then
     close it; each step guarded. The caller has already taken it out of
@@ -754,11 +768,22 @@ class VoloBot(discord.Bot):
             logger.error(f"end_recording_session: cleanup_sink failed: {e}")
         self._write_runtime_state()  # recording stopped (still connected)
 
-    def session_file_for_export(self, guild_id) -> Optional[str]:
+    def session_file_for_export(self, guild_id, channel_id=None) -> Optional[str]:
         """The recording /generate_pdf exports for ``guild_id``: the one
         this process last started there, else (after a restart) the newest
-        tagged with the guild on disk. None when there is none."""
+        tagged with the guild on disk. None when there is none.
+
+        ``channel_id`` is where the caller is (their voice channel, else
+        the channel the command was typed in). When a group lists that
+        channel in ``discord_channels``, only that group's recordings
+        count, so one table of a shared server never gets another's
+        session (discord-transcript-bot-5p3)."""
+        group = _channel_group(channel_id)
         path = self.guild_last_session_file.get(guild_id)
+        if path and group is not None:
+            meta = sessions.read_meta(path)
+            if meta is None or meta.group != group:
+                path = None
         if path:
             if os.path.exists(path):
                 return path
@@ -772,7 +797,7 @@ class VoloBot(discord.Bot):
             if sessions.meta_path(path).exists():
                 return path
         found = sessions.latest_for_guild(
-            guild_id, os.path.join(os.getcwd(), "transcripts")
+            guild_id, os.path.join(os.getcwd(), "transcripts"), group=group
         )
         return str(found) if found else None
 

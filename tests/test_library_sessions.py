@@ -779,3 +779,140 @@ def test_a_night_with_no_campaign_is_read_whole(tmp_path):
     assert sessions.session_files(late) == [first, late]
     assert sessions.story_night_files(late) == [first, late]
     assert sessions.story_night_files(first) == [first, late]
+
+
+# ── campaign-less sessions are one table's (discord-transcript-bot-5p3) ──
+
+
+def _table_rec(t, stamp, text="[20:00:00] A (B) [1]: hi\n", **kw):
+    txt = t / f"{stamp}.txt"
+    txt.write_text(text, encoding="utf-8")
+    sessions.write_meta(txt, sessions.SessionMeta(session_day=stamp[:10], **kw))
+    return txt
+
+
+def test_two_tables_of_one_server_without_a_campaign_are_two_sessions(tmp_path):
+    a = _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
+    b = _table_rec(tmp_path, "2026-12-01_19-30-00", guild_id=111, group="side-table")
+    c = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, channel_id=5)
+    d = _table_rec(tmp_path, "2026-12-01_20-30-00", guild_id=111, channel_id=6)
+    assert len({sessions.read_meta(p).key for p in (a, b, c, d)}) == 4
+    ids = {sessions.ensure_session_id(p) for p in (a, b, c, d)}
+    assert len(ids) == 4
+    assert sessions.session_files(b) == [b]
+    assert sessions.story_night_files(c) == [c]
+    # a hand-tagged recording with only the server keeps the old key
+    e = _table_rec(tmp_path, "2026-12-01_21-00-00", guild_id=111)
+    assert sessions.read_meta(e).key == "guild-111/2026-12-01"
+    # a campaign still decides alone
+    f = _table_rec(
+        tmp_path, "2026-12-01_21-30-00", guild_id=111, channel_id=6, campaign="x"
+    )
+    assert sessions.read_meta(f).key == "x/2026-12-01"
+
+
+def test_ids_shared_by_sessions_once_grouped_as_one_are_split(tmp_path):
+    """Recordings keyed by server before 5p3 share the id of what was one
+    session; the oldest session keeps it, the other gets a new one."""
+    a1 = _table_rec(
+        tmp_path,
+        "2026-12-01_19-00-00",
+        guild_id=111,
+        channel_id=5,
+        session_id="AAAA-AAAA",
+    )
+    b1 = _table_rec(
+        tmp_path,
+        "2026-12-01_19-30-00",
+        guild_id=111,
+        channel_id=6,
+        session_id="AAAA-AAAA",
+    )
+    a2 = _table_rec(
+        tmp_path,
+        "2026-12-01_20-00-00",
+        guild_id=111,
+        channel_id=5,
+        session_id="AAAA-AAAA",
+    )
+    b2 = _table_rec(
+        tmp_path,
+        "2026-12-01_20-30-00",
+        guild_id=111,
+        channel_id=6,
+        session_id="AAAA-AAAA",
+    )
+    sessions.split_shared_ids(tmp_path)
+    ids = {p: sessions.read_meta(p).session_id for p in (a1, a2, b1, b2)}
+    assert ids[a1] == ids[a2] == "AAAA-AAAA"
+    assert ids[b1] == ids[b2] != "AAAA-AAAA"
+    assert sessions.find_by_session_id(tmp_path, "AAAA-AAAA") == a2
+    sessions.split_shared_ids(tmp_path)  # settled: nothing changes
+    assert {p: sessions.read_meta(p).session_id for p in ids} == ids
+
+
+def test_ensure_session_id_gives_up_an_id_an_older_session_holds(tmp_path):
+    _table_rec(
+        tmp_path,
+        "2026-12-01_19-00-00",
+        guild_id=111,
+        channel_id=5,
+        session_id="AAAA-AAAA",
+    )
+    b = _table_rec(
+        tmp_path,
+        "2026-12-01_19-30-00",
+        guild_id=111,
+        channel_id=6,
+        session_id="AAAA-AAAA",
+    )
+    sid = sessions.ensure_session_id(b)
+    assert sid and sid != "AAAA-AAAA"
+    assert sessions.read_meta(b).session_id == sid
+
+
+def test_carrying_on_a_channel_keyed_session_from_another_channel(tmp_path):
+    earlier = sessions.SessionMeta(
+        session_day="2026-12-01",
+        guild_id=111,
+        channel_id=5,
+        channel="Table A",
+        session_id="AAAA-AAAA",
+    )
+    new = sessions.SessionMeta(session_day="2026-12-02", guild_id=111, channel_id=6)
+    sessions.continued_meta(new, earlier)
+    assert new.key == earlier.key and new.session_id == "AAAA-AAAA"
+
+
+def test_latest_for_guild_can_be_held_to_one_group(tmp_path):
+    a = _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
+    b = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, group="side-table")
+    assert sessions.latest_for_guild(111, tmp_path) == b
+    assert sessions.latest_for_guild(111, tmp_path, group="noah-gm") == a
+    assert sessions.latest_for_guild(111, tmp_path, group="nobody") is None
+
+
+def test_channel_group_counts_only_channel_bindings(lib):
+    assert lib.channel_group(999) == "side-table"
+    assert lib.channel_group(5) is None  # noah-gm is bound to the server
+    assert lib.channel_group(None) is None
+
+
+def test_the_latest_session_is_the_callers_tables(lib, tmp_path, monkeypatch):
+    """/summary, /ask, /recap, /transcript and /generate_pdf with no id: in
+    a channel bound to a group, never another table's session."""
+    from types import SimpleNamespace
+
+    from src.bot.volo_bot import VoloBot
+
+    monkeypatch.setenv("LIBRARY_DIR", str(lib.root))
+    monkeypatch.chdir(tmp_path)
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    side = _table_rec(t, "2026-12-01_19-00-00", guild_id=111, group="side-table")
+    main_table = _table_rec(t, "2026-12-01_20-00-00", guild_id=111, group="noah-gm")
+    bot = SimpleNamespace(guild_last_session_file={111: str(main_table)})
+    assert VoloBot.session_file_for_export(bot, 111) == str(main_table)
+    assert VoloBot.session_file_for_export(bot, 111, 999) == str(side)
+    # a channel no group lists: the server's latest, as before
+    assert VoloBot.session_file_for_export(bot, 111, 5) == str(main_table)

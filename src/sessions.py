@@ -83,10 +83,21 @@ class SessionMeta:
 
     @property
     def key(self) -> str:
-        """Recordings with equal keys are one session."""
-        owner = self.campaign or (
-            f"guild-{self.guild_id}" if self.guild_id else "untagged"
-        )
+        """Recordings with equal keys are one session. Without a campaign,
+        the table is the group, else the voice channel, else the server:
+        keyed by server alone, two tables of one server that recorded on
+        the same day without a campaign became one session, with one id
+        and joined transcripts (discord-transcript-bot-5p3)."""
+        if self.campaign:
+            owner = self.campaign
+        elif self.group:
+            owner = f"group-{self.group}"
+        elif self.guild_id and self.channel_id:
+            owner = f"guild-{self.guild_id}-channel-{self.channel_id}"
+        elif self.guild_id:
+            owner = f"guild-{self.guild_id}"
+        else:
+            owner = "untagged"
         return f"{owner}/{self.session_day}"
 
     def to_dict(self) -> dict:
@@ -238,6 +249,8 @@ def ensure_session_id(transcript_path) -> Optional[str]:
         metas = [(f, read_meta(f)) for f in sorted(files)]
         metas = [(f, m) for f, m in metas if m is not None]
         chosen = next((m.session_id for _, m in metas if m.session_id), None)
+        if chosen and _id_taken_earlier(target.parent, chosen, own.key, metas[0][0]):
+            chosen = None
         chosen = chosen or new_session_id()
         for f, m in metas:
             if m.session_id != chosen:
@@ -247,6 +260,47 @@ def ensure_session_id(transcript_path) -> Optional[str]:
     except OSError as e:
         logger.warning("could not store a session id for %s: %s", target, e)
         return None
+
+
+def _id_taken_earlier(directory, sid, key, oldest) -> bool:
+    """Whether a session other than ``key`` carries ``sid`` and began
+    before ``oldest``: two sessions once grouped as one share their id
+    until it is settled, and the older one keeps it."""
+    for txt in sorted(Path(directory).glob("*.txt")):
+        if txt.name >= Path(oldest).name:
+            break
+        m = read_meta(txt)
+        if m is not None and m.session_id == sid and m.key != key:
+            return True
+    return False
+
+
+def split_shared_ids(transcripts_dir) -> None:
+    """Give each session its own id. Recordings once grouped as one session
+    can share an id after the grouping changed (a session without a
+    campaign is now told apart by group or voice channel,
+    discord-transcript-bot-5p3); the session with the oldest recording
+    keeps the id and every other session gets a new one, so an id names
+    one table's session again. One pass; never raises."""
+    try:
+        by_id = {}
+        for txt in sorted(Path(transcripts_dir).glob("*.txt")):
+            m = read_meta(txt)
+            if m is not None and m.session_id:
+                by_id.setdefault(m.session_id, {}).setdefault(m.key, []).append(txt)
+        for keys in by_id.values():
+            if len(keys) < 2:
+                continue
+            ordered = sorted(keys.values(), key=lambda paths: paths[0].name)
+            for paths in ordered[1:]:
+                fresh = new_session_id()
+                for txt in paths:
+                    m = read_meta(txt)
+                    if m is not None:
+                        m.session_id = fresh
+                        write_meta(txt, m)
+    except OSError as e:
+        logger.warning("could not split shared session ids: %s", e)
 
 
 def continued_meta(meta: SessionMeta, earlier: SessionMeta) -> SessionMeta:
@@ -263,6 +317,11 @@ def continued_meta(meta: SessionMeta, earlier: SessionMeta) -> SessionMeta:
     meta.game = earlier.game
     meta.session_day = earlier.session_day
     meta.session_id = earlier.session_id
+    if not earlier.campaign and not earlier.group:
+        # Then the voice channel names the table (SessionMeta.key): carrying
+        # the session on from another channel must not split it.
+        meta.channel_id = earlier.channel_id
+        meta.channel = earlier.channel
     meta.source = "continued"
     return meta
 
@@ -342,17 +401,23 @@ def session_files(transcript_path) -> list:
     return files or [target]
 
 
-def latest_for_guild(guild_id, transcripts_dir) -> Optional[Path]:
+def latest_for_guild(guild_id, transcripts_dir, group=None) -> Optional[Path]:
     """The newest recording tagged with ``guild_id`` in ``transcripts_dir``,
-    or None. Recording names are timestamps, so name order is time order.
-    Lets /generate_pdf find the last session after /stop, /disconnect or a
-    bot restart, when no sink is left to ask."""
+    or None; with ``group``, the newest of that group there (one table of
+    a server that several share, discord-transcript-bot-5p3). Recording
+    names are timestamps, so name order is time order. Lets
+    /generate_pdf find the last session after /stop, /disconnect or a bot
+    restart, when no sink is left to ask."""
     d = Path(transcripts_dir)
     if guild_id is None or not d.is_dir():
         return None
     for txt in sorted(d.glob("*.txt"), reverse=True):
         meta = read_meta(txt)
-        if meta is not None and meta.guild_id == int(guild_id):
+        if (
+            meta is not None
+            and meta.guild_id == int(guild_id)
+            and (group is None or meta.group == group)
+        ):
             return txt
     return None
 
