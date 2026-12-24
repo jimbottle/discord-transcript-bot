@@ -59,8 +59,6 @@ def _make_sink(tmp_path, monkeypatch, player_map=None):
     transcripts/ side effect lands there."""
     monkeypatch.chdir(tmp_path)
     sink = WhisperSink(
-        transcript_queue=MagicMock(),
-        loop=MagicMock(),
         data_length=50000,
         max_speakers=10,
         transcriber_type="local",
@@ -601,6 +599,27 @@ def test_transcribe_audio_forwards_configured_params_to_backend(tmp_path, monkey
     assert captured["initial_prompt"] == sink.initial_prompt
     assert captured["vad_filter"] is True
     assert captured["no_speech_threshold"] == 0.6
+    sink.close()
+
+
+def test_capture_info_records_the_decode_settings_the_backend_uses(
+    tmp_path, monkeypatch
+):
+    """3u4: MLX decodes in one greedy pass at temperature 0 and ignores
+    beam_size, best_of and VAD, so its capture info records that, not them."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink._backend = SimpleNamespace(name="mlx-whisper", model_id="repo")
+    mlx = sink._capture_session_info("s")
+    assert mlx["backend"] == "mlx-whisper" and mlx["temperature"] == 0.0
+    assert not {"beam_size", "best_of", "vad_parameters"} & set(mlx)
+    sink._backend = SimpleNamespace(name="faster-whisper", model_id="large-v3")
+    fw = sink._capture_session_info("s")
+    assert (fw["beam_size"], fw["best_of"]) == (
+        ws.WHISPER_BEAM_SIZE,
+        ws.WHISPER_BEST_OF,
+    )
+    assert fw["vad_parameters"] == {"min_silence_duration_ms": 150, "threshold": 0.8}
+    assert "temperature" not in fw
     sink.close()
 
 
@@ -1225,4 +1244,32 @@ def test_max_speakers_is_a_cap_and_a_dropped_speaker_is_logged_once(
         r for r in caplog.records if "Dropping audio from user 3" in r.getMessage()
     ]
     assert len(drops) == 1
+    sink.close()
+
+
+# ── pending work for the stall watchdog (discord-transcript-bot-aw7) ──
+
+
+def test_pending_work_reports_a_decode_that_never_returns(tmp_path, monkeypatch):
+    """A hung decode keeps the voice queue empty; the sink must still say
+    that work is waiting and since when."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    assert sink.pending_work() == (0, None)
+    release = threading.Event()
+    monkeypatch.setattr(sink, "transcribe", lambda speaker: release.wait(5) and "")
+    sink.last_result_at = time.time() - 600  # a quiet spell before it
+    before = time.time()
+    spk = _spk(1)
+    spk.chunk_count = 5
+    sink.speakers.append(spk)
+    sink._submit_speaker(spk)
+    count, since = sink.pending_work()
+    assert count == 1
+    assert since >= before  # from when it went busy, not the old result
+    assert sink.voice_queue.qsize() == 0
+    release.set()
+    deadline = time.time() + 5
+    while sink.pending_work()[0] and time.time() < deadline:
+        time.sleep(0.01)
+    assert sink.pending_work() == (0, None)
     sink.close()

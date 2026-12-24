@@ -11,8 +11,11 @@ second step for exact detail.
 Storage: ``transcripts/<first recording's stamp>.recap.json`` with the
 recap, its topics line, the model that wrote it and a fingerprint (name and
 size of every recording of the session). A recap whose fingerprint no
-longer matches (a recording was added, deleted, retagged or grew) is
-ignored, never served stale. Reading never raises; :func:`generate` is the
+longer matches (a recording was added, deleted, moved to another session
+or grew) is ignored. Retagging a whole night changes no file or size, so
+its recap still matches and is served, written under the old tag (a
+summary in the old game's voice, for example), until it is written again
+with ``refresh``. Reading never raises; :func:`generate` is the
 one function that calls a model, and nothing calls it on its own
 (``scripts/recap_sessions.py`` does).
 """
@@ -171,6 +174,10 @@ def summary_style(lib, meta) -> str:
 
 class RecapError(Exception):
     """A recap could not be made (nothing transcribed, or an empty answer)."""
+
+
+class NothingTranscribed(RecapError):
+    """The session's recordings hold no text, so no model was called."""
 
 
 class NoRecapSection(RecapError):
@@ -381,7 +388,7 @@ def generate(files, *, header: str = "", style: str = "", lib=None, ask=None) ->
     prints = fingerprint(files)
     body = sessions.model_text(sessions.join(files)).strip()
     if not body:
-        raise RecapError("nothing was transcribed in this session")
+        raise NothingTranscribed("nothing was transcribed in this session")
     plain = "\n".join(
         line for line in header.splitlines() if not line.startswith("STYLE:")
     )

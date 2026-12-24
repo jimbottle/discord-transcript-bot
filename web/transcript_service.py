@@ -345,7 +345,9 @@ def delete_transcript(filename, *, include_audio=False) -> list:
         )
     removed = []
     meta = path.with_name(path.stem + ".meta.json")
-    # A cached session recap (src/recaps.py) describes this recording.
+    # A session's recap (src/recaps.py) is named after its first recording.
+    # Deleting a later recording leaves it; its fingerprint then no longer
+    # matches, so it is ignored until it is written again.
     recap = path.with_name(path.stem + ".recap.json")
     for f in (path, meta, recap):
         try:
