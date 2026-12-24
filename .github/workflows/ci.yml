@@ -26,7 +26,10 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new push to a PR supersedes its last run; a push to main does not:
+  # cancelling it left a merged commit with no CI result (0a6b160, #21;
+  # discord-transcript-bot-7q9).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pre-commit:
