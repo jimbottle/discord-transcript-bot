@@ -172,18 +172,22 @@ class BotManager:
             return None
 
     def _scan_for_bot(self):
-        """PID of a live process running this project's main.py, or None.
-        Raises OSError or SubprocessError when pgrep cannot run or reports
-        an error (exit 1 only means no match), so start() can tell "no
-        bot" from "could not look"."""
+        """PID of a live process of this user running this project's
+        main.py, or None. Raises OSError or SubprocessError when pgrep
+        cannot run or reports an error (exit 1 only means no match), or
+        when no bot was found but a match could not be checked, so start()
+        can tell "no bot" from "could not look". Only this user's processes:
+        another user's cwd cannot be read, and the dashboard could not
+        signal their process anyway (roborev #9176)."""
         out = subprocess.run(
-            ["pgrep", "-f", "main.py"],
+            ["pgrep", "-u", str(os.getuid()), "-f", "main.py"],
             capture_output=True,
             text=True,
             timeout=5,
         )
         if out.returncode not in (0, 1):
             raise subprocess.SubprocessError(f"pgrep exited {out.returncode}")
+        unreadable = None
         for tok in out.stdout.split():
             try:
                 pid = int(tok)
@@ -196,10 +200,13 @@ class BotManager:
             if command and cwd is None and self._relative_main(command):
                 # `python main.py` with no readable cwd may be ours: a
                 # second bot on the same token is worse than a refusal
-                # (roborev #9090).
-                raise subprocess.SubprocessError(
-                    f"could not read the working directory of pid {pid}"
-                )
+                # (roborev #9090). Keep looking: a bot further on is the
+                # better answer (roborev #9176).
+                unreadable = pid
+        if unreadable is not None:
+            raise subprocess.SubprocessError(
+                f"could not read the working directory of pid {unreadable}"
+            )
         return None
 
     @staticmethod

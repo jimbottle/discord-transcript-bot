@@ -663,6 +663,35 @@ def test_start_refuses_when_a_possible_bots_directory_cannot_be_read(
         bm._close_stderr_fh()
 
 
+def test_an_unreadable_process_does_not_hide_the_bot_behind_it(monkeypatch, tmp_path):
+    """The scan looks at every match before it refuses: one unreadable
+    `python main.py` ahead of the real bot made Start say "Could not check"
+    and the status path report the bot as stopped (roborev #9176). Only
+    this user's processes are scanned: another user's cwd cannot be read,
+    and the dashboard could not signal their process anyway."""
+    bm, spawned = _starter(
+        monkeypatch,
+        tmp_path,
+        {
+            111: ("./venv/bin/python main.py", None),
+            4321: (f"{PY} main.py", str(tmp_path)),
+        },
+        "111\n4321\n",
+    )
+    with pytest.raises(
+        bm_mod.StartRefused, match=r"already running or starting \(pid 4321"
+    ):
+        bm.start()
+    assert bm._find_bot_pid() == 4321
+    calls = []
+    monkeypatch.setattr(
+        bm_mod.subprocess, "run", lambda cmd, **k: calls.append(cmd) or _FakeRun("", 1)
+    )
+    assert bm._scan_for_bot() is None
+    assert calls == [["pgrep", "-u", str(os.getuid()), "-f", "main.py"]]
+    assert spawned == []
+
+
 def test_the_refusal_says_what_can_be_done_while_the_bot_starts(monkeypatch, tmp_path):
     """While a `make start` bot has no health file the dashboard's Stop is
     off, so "Stop it first" was advice the page could not follow
