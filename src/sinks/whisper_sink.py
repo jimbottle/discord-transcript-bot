@@ -534,11 +534,34 @@ class WhisperSink(Sink):
             )
             remaining = self._inflight
         if not drained:
+            held = self._commit_held()
             logger.warning(
                 f"{remaining} transcription(s) still running after "
-                f"{self.DRAIN_TIMEOUT_S}s; their text will reach the JSON log "
-                "but not the per-session .txt."
+                f"{self.DRAIN_TIMEOUT_S}s; {held} finished result(s) waiting "
+                "behind them were written now. The running ones' text reaches "
+                "the JSON log only if they finish, never the per-session .txt."
             )
+
+    def _commit_held(self) -> int:
+        """After a drain timeout, write the results that finished but wait
+        in ``_pending_results`` behind a decode that has not returned, in
+        submission order, skipping the missing ones. Without this they
+        never reached the .txt, and reached the JSON log only if the hung
+        decode returned (discord-transcript-bot-6d0). A skipped result that
+        arrives later is written as it comes (see :meth:`_record_result`).
+        Returns how many were written."""
+        with self._commit_lock:
+            held = sorted(self._pending_results)
+            for seq in held:
+                spk, text = self._pending_results.pop(seq)
+                self.last_result_at = time.time()
+                try:
+                    self.write_transcription_log(spk, text)
+                except Exception as e:  # noqa: BLE001 - teardown continues
+                    logger.error(f"Error writing transcription log: {e}")
+            if held:
+                self._next_commit = max(self._next_commit, held[-1] + 1)
+            return len(held)
 
     # Conservative character budget for initial_prompt. Whisper's prompt is
     # ~224-token capped; at ~4 chars/token that's ~900 chars, so this leaves
@@ -977,6 +1000,15 @@ class WhisperSink(Sink):
         and can't wedge the pointer).
         """
         with self._commit_lock:
+            if seq < self._next_commit:
+                # Skipped at a drain timeout (_commit_held) and finished
+                # since: write it as it comes rather than hold it forever.
+                self.last_result_at = time.time()
+                try:
+                    self.write_transcription_log(speaker, transcription)
+                except Exception as e:
+                    logger.error(f"Error writing transcription log: {e}")
+                return
             self._pending_results[seq] = (speaker, transcription)
             while self._next_commit in self._pending_results:
                 spk, text = self._pending_results.pop(self._next_commit)
