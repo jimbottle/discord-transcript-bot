@@ -816,12 +816,19 @@ class VoloBot(discord.Bot):
         on_voice_state_update, whose sink teardown ran in a thread nobody
         awaited: "Shutdown cleanup finished" was logged with transcriptions
         still in flight, and they reached the file only because Python
-        joins executor threads at exit."""
+        joins executor threads at exit.
+
+        Every recorder is stopped before any sink drains, and the sinks
+        drain at the same time: one guild after another let a second guild
+        keep recording through the first one's drain, and two busy guilds
+        needed up to twice DRAIN_TIMEOUT_S, past the dashboard's
+        OWN_STOP_WAIT_S (discord-transcript-bot-brg)."""
         try:
             # Stop the liveness heartbeat so it doesn't rewrite state mid-
             # teardown or outlive the shutdown.
             if self._heartbeat_task is not None:
                 self._heartbeat_task.cancel()
+            draining = []
             for guild_id in list(self.guild_whisper_sinks):
                 self.guild_is_recording[guild_id] = False
                 # Taken out of the registry before the recorder stops:
@@ -837,13 +844,20 @@ class VoloBot(discord.Bot):
                         vc.stop_recording()
                 except Exception as e:  # noqa: BLE001 - teardown continues
                     logger.debug(f"Shutdown: stop_recording for {guild_id}: {e}")
-                if sink is None:
-                    continue
-                # Joins the voice thread (which flushes every buffered
-                # speaker), waits up to DRAIN_TIMEOUT_S for the in-flight
-                # transcriptions, then closes the file; off the loop.
-                await asyncio.to_thread(_drain_and_close, sink, guild_id)
-                logger.debug(f"Sink for guild {guild_id} closed at shutdown.")
+                if sink is not None:
+                    draining.append((guild_id, sink))
+            # Each joins its voice thread (which flushes every buffered
+            # speaker), waits up to DRAIN_TIMEOUT_S for the in-flight
+            # transcriptions, then closes the file; off the loop, together.
+            # _drain_and_close guards its own steps and never raises.
+            await asyncio.gather(
+                *(
+                    asyncio.to_thread(_drain_and_close, sink, guild_id)
+                    for guild_id, sink in draining
+                )
+            )
+            if draining:
+                logger.debug(f"Sinks closed at shutdown: {[g for g, _ in draining]}")
             for vc in list(self.voice_clients):
                 try:
                     await vc.disconnect(force=True)

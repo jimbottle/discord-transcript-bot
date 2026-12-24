@@ -697,6 +697,62 @@ def test_shutdown_drains_every_sink_before_leaving_voice(caplog):
     assert caplog.records[-1].getMessage() == "Shutdown cleanup finished."
 
 
+def test_shutdown_stops_every_recorder_then_drains_the_sinks_together():
+    """Guild by guild, the second guild kept recording through the first
+    one's drain, and two slow drains added up past the dashboard's stop
+    wait (discord-transcript-bot-brg)."""
+    import threading
+    import time
+
+    events = []
+    both_draining = threading.Barrier(2, timeout=5)
+
+    class _Sink:
+        def __init__(self, gid):
+            self.gid = gid
+
+        def stop_voice_thread(self):
+            events.append(f"drain {self.gid}")
+            # Each drain waits for the other: they only pass if they run
+            # at the same time.
+            both_draining.wait()
+            time.sleep(0.3)
+
+        def close(self):
+            events.append(f"close {self.gid}")
+
+    class _VC:
+        def __init__(self, gid):
+            self.gid = gid
+
+        def is_recording(self):
+            return True
+
+        def stop_recording(self):
+            events.append(f"stop {self.gid}")
+
+        async def disconnect(self, force=False):
+            events.append(f"disconnect {self.gid}")
+
+    vcs = {g: _VC(g) for g in (7, 8)}
+    fake = SimpleNamespace(
+        _heartbeat_task=None,
+        guild_whisper_sinks={g: _Sink(g) for g in (7, 8)},
+        guild_to_helper={g: SimpleNamespace(vc=vcs[g]) for g in (7, 8)},
+        guild_is_recording={7: True, 8: True},
+        voice_clients=list(vcs.values()),
+    )
+    started = time.monotonic()
+    asyncio.run(VoloBot.stop_and_cleanup(fake))
+    elapsed = time.monotonic() - started
+    assert events[:2] == ["stop 7", "stop 8"]
+    assert set(events[2:6]) == {"drain 7", "drain 8", "close 7", "close 8"}
+    assert events[6:] == ["disconnect 7", "disconnect 8"]
+    assert not both_draining.broken
+    assert elapsed < 0.55  # one drain's time, not two
+    assert fake.guild_whisper_sinks == {} and fake.guild_to_helper == {}
+
+
 # ── on_voice_state_update owns the bot-left cleanup (discord-transcript-bot-xnj)
 
 
