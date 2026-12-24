@@ -481,8 +481,10 @@ def caller_table(guild_id, channel_id, transcripts_dir, lib=None):
     reached only from them: met anywhere else it is counted, so it is
     never mistaken for the server having one table, and never returned
     (one table never gets another's session). With two, which one the
-    caller means cannot be told, so it fails closed. ``lib`` None
-    (unreadable): tables are told apart by their tags alone."""
+    caller means cannot be told, so it fails closed; a recording that
+    cannot be placed counts as a table of its own. ``lib`` None
+    (unreadable): tables are told apart by their tags alone, and a voice
+    channel gives only the table keyed by it."""
     if guild_id is None:
         return None
     if lib is not None:
@@ -499,10 +501,17 @@ def caller_table(guild_id, channel_id, transcripts_dir, lib=None):
     here = [m for m in recordings if channel and _int_or_none(m.channel_id) == channel]
     if here:
         table = table_of(here[-1], lib)
-        return None if table in private else table
+        if table in private:
+            return None
+        # With no library a group's tag cannot be checked against its
+        # binding, so only the channel's own table is taken from it.
+        if lib is not None or table == ("channel", channel):
+            return table
+    # One that cannot be placed counts as another table (None).
     tables = {table_of(m, lib) for m in recordings}
-    tables.discard(None)
-    return tables.pop() if len(tables) == 1 and not (tables & private) else None
+    if len(tables) != 1 or None in tables or tables & private:
+        return None
+    return tables.pop()
 
 
 def latest_for_guild(guild_id, transcripts_dir, table=None, lib=None) -> Optional[Path]:

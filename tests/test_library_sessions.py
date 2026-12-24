@@ -987,9 +987,13 @@ def test_in_an_unbound_server_a_group_tagged_table_is_found_by_its_channel(
     theirs = sessions.caller_table(222, 6, tmp_path, lib)
     assert sessions.latest_for_guild(222, tmp_path, theirs, lib) == c
     assert sessions.caller_table(222, 7, tmp_path, lib) is None
-    # with no readable library the tags still tell the tables apart
-    assert sessions.caller_table(222, 5, tmp_path) == ("group", "noah-gm")
+    # with no readable library which groups are bound to their own
+    # channels cannot be told, so a group's tag is not trusted by channel:
+    # several tables fail closed, as everywhere else without one
+    assert sessions.caller_table(222, 5, tmp_path) is None
     assert sessions.caller_table(222, 7, tmp_path) is None
+    assert sessions.latest_for_guild(222, tmp_path, ("channel", 6)) == c
+    assert sessions.caller_table(222, 6, tmp_path) == ("channel", 6)
 
 
 def test_a_group_bound_to_its_own_channels_is_never_reached_from_another(lib, tmp_path):
@@ -1017,6 +1021,20 @@ def test_a_group_bound_to_its_own_channels_is_never_reached_from_another(lib, tm
         tmp_path, "2026-12-01_21-30-00", guild_id=444, channel_id=5, group="noah-gm"
     )
     assert sessions.caller_table(444, 7, tmp_path, lib) == ("group", "noah-gm")
+    # and alone in its server with no readable library, still that server's
+    assert sessions.caller_table(444, 5, tmp_path) == ("group", "noah-gm")
+
+
+def test_a_recording_that_cannot_be_placed_counts_as_another_table(lib, tmp_path):
+    """Made in side-table's channel 999 but tagged noah-gm by the bot, so
+    whose it is cannot be told: the server is not taken to have only
+    channel 6's table."""
+    _table_rec(
+        tmp_path, "2026-12-01_19-00-00", guild_id=555, channel_id=999, group="noah-gm"
+    )
+    _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=555, channel_id=6)
+    assert sessions.caller_table(555, 7, tmp_path, lib) is None
+    assert sessions.caller_table(555, 6, tmp_path, lib) == ("channel", 6)
 
 
 def test_a_cached_recording_that_cannot_be_placed_is_skipped(
