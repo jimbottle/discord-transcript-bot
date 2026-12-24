@@ -38,7 +38,6 @@ reportlab
 # Web dashboard
 flask
 
-# Development: formatter, linter, tests
-black
-pylint
+# Development: formatter and linter (the same pin as pyproject.toml), tests
+ruff==0.17.7
 pytest

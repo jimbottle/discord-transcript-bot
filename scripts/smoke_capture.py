@@ -33,8 +33,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # env flag at import time, as it does in the real bot process.
 os.environ.setdefault("CAPTURE_SESSION_AUDIO", "1")
 
-from unittest.mock import MagicMock  # noqa: E402
-
 from src.sinks.whisper_sink import Speaker, WhisperSink  # noqa: E402
 
 # Stand-ins for players on the call. The phrases are deliberately D&D-shaped
@@ -103,12 +101,7 @@ def main(argv=None):
     cwd = os.getcwd()
     os.chdir(workdir)
     try:
-        sink = WhisperSink(
-            transcript_queue=MagicMock(),
-            loop=MagicMock(),
-            transcriber_type="local",
-            player_map={},
-        )
+        sink = WhisperSink(transcriber_type="local", player_map={})
         if sink.capture is None:
             print("FAIL: capture did not initialize (CAPTURE_SESSION_AUDIO unset?)")
             return 1

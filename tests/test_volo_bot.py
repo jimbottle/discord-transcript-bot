@@ -190,6 +190,7 @@ def test_write_runtime_state_connected_and_recording(tmp_path, monkeypatch):
             "session_file": "2026-05-18_18.txt",
             "output_age": None,  # fake sink has no last_result_at
             "queue_depth": 0,  # fake sink has no voice_queue
+            "inflight": 0,  # nor pending_work
             "stalled": False,
             "members": [],
         }
@@ -270,6 +271,48 @@ def test_a_noisy_quiet_room_is_not_stalled(tmp_path, monkeypatch):
     assert VoloBot._write_runtime_state(fake) == []
     g = json.loads((tmp_path / "bot_state.json").read_text())["guilds"][0]
     assert g["stalled"] is False and g["output_age"] < 10
+
+
+def _pending_sink(session_file, inflight, waiting_age, result_age):
+    now = time.time()
+    return SimpleNamespace(
+        session_file=session_file,
+        voice_queue=_FakeQueue(0),
+        last_result_at=now - result_age,
+        pending_work=lambda: (inflight, now - waiting_age if inflight else None),
+    )
+
+
+def test_a_hung_decode_is_a_stall_though_the_queue_is_empty(tmp_path, monkeypatch):
+    """insert_voice hands clips to the executor without blocking, so a hung
+    decode leaves the voice queue empty: depth alone never flagged it
+    (discord-transcript-bot-aw7)."""
+    monkeypatch.setattr(vb_mod, "BOT_STATE_FILE", str(tmp_path / "bot_state.json"))
+    sess = _aged_session(tmp_path, 10)
+    age = vb_mod.STALL_OUTPUT_AGE_S + 30
+    fake = _write_self(
+        guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
+        guild_whisper_sinks={5: _pending_sink(sess, 11, age, age)},
+        guild_is_recording={5: True},
+    )
+    assert VoloBot._write_runtime_state(fake) == [5]
+    g = json.loads((tmp_path / "bot_state.json").read_text())["guilds"][0]
+    assert g["stalled"] is True and g["queue_depth"] == 0 and g["inflight"] == 11
+
+
+def test_work_that_just_started_after_a_quiet_spell_is_not_a_stall(
+    tmp_path, monkeypatch
+):
+    """The last result can be ten minutes old in a quiet room; the wait is
+    measured from when the pipeline went busy."""
+    monkeypatch.setattr(vb_mod, "BOT_STATE_FILE", str(tmp_path / "bot_state.json"))
+    sess = _aged_session(tmp_path, 600)
+    fake = _write_self(
+        guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
+        guild_whisper_sinks={5: _pending_sink(sess, 2, 5, 600)},
+        guild_is_recording={5: True},
+    )
+    assert VoloBot._write_runtime_state(fake) == []
 
 
 def test_write_runtime_state_not_recording_never_stalls(tmp_path, monkeypatch):
@@ -695,6 +738,62 @@ def test_shutdown_drains_every_sink_before_leaving_voice(caplog):
     assert fake.guild_whisper_sinks == {} and fake.guild_to_helper == {}
     assert fake.guild_is_recording == {7: False}
     assert caplog.records[-1].getMessage() == "Shutdown cleanup finished."
+
+
+def test_shutdown_stops_every_recorder_then_drains_the_sinks_together():
+    """Guild by guild, the second guild kept recording through the first
+    one's drain, and two slow drains added up past the dashboard's stop
+    wait (discord-transcript-bot-brg)."""
+    import threading
+    import time
+
+    events = []
+    both_draining = threading.Barrier(2, timeout=5)
+
+    class _Sink:
+        def __init__(self, gid):
+            self.gid = gid
+
+        def stop_voice_thread(self):
+            events.append(f"drain {self.gid}")
+            # Each drain waits for the other: they only pass if they run
+            # at the same time.
+            both_draining.wait()
+            time.sleep(0.3)
+
+        def close(self):
+            events.append(f"close {self.gid}")
+
+    class _VC:
+        def __init__(self, gid):
+            self.gid = gid
+
+        def is_recording(self):
+            return True
+
+        def stop_recording(self):
+            events.append(f"stop {self.gid}")
+
+        async def disconnect(self, force=False):
+            events.append(f"disconnect {self.gid}")
+
+    vcs = {g: _VC(g) for g in (7, 8)}
+    fake = SimpleNamespace(
+        _heartbeat_task=None,
+        guild_whisper_sinks={g: _Sink(g) for g in (7, 8)},
+        guild_to_helper={g: SimpleNamespace(vc=vcs[g]) for g in (7, 8)},
+        guild_is_recording={7: True, 8: True},
+        voice_clients=list(vcs.values()),
+    )
+    started = time.monotonic()
+    asyncio.run(VoloBot.stop_and_cleanup(fake))
+    elapsed = time.monotonic() - started
+    assert events[:2] == ["stop 7", "stop 8"]
+    assert set(events[2:6]) == {"drain 7", "drain 8", "close 7", "close 8"}
+    assert events[6:] == ["disconnect 7", "disconnect 8"]
+    assert not both_draining.broken
+    assert elapsed < 0.55  # one drain's time, not two
+    assert fake.guild_whisper_sinks == {} and fake.guild_to_helper == {}
 
 
 # ── on_voice_state_update owns the bot-left cleanup (discord-transcript-bot-xnj)

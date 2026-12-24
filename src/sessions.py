@@ -474,24 +474,6 @@ def model_text(transcript: str) -> str:
     return _SPEAKER_ID.sub(r"\1:", for_model(transcript))
 
 
-def ask_context(transcript_path, lib=None):
-    """Everything /ask needs for the session ``transcript_path`` belongs to:
-    ``(text, header, note_dirs, files)``."""
-    if lib is None:
-        from src import library
-
-        lib = library.load()
-    text, meta, files = session_transcript(transcript_path)
-    # The model sees (and quotes) 12-hour times and no Discord ids; the files
-    # keep 24-hour stamps and ids.
-    text = model_text(text)
-    if meta is None:
-        return text, "", [], files
-    header = header_text(lib, meta, len(files))
-    dirs = lib.note_dirs(game=meta.game, group=meta.group, campaign=meta.campaign)
-    return text, header, dirs, files
-
-
 # ── earlier sessions (discord-transcript-bot-ij0) ─────────────────────
 
 EARLIER_PREFIX = "session-"
@@ -560,12 +542,16 @@ def story_night_files(transcript_path) -> list:
     out = []
     for txt in sorted(target.parent.glob("*.txt")):
         other = read_meta(txt)
-        if other is not None and (
-            other.key == meta.key
-            or (other.session_day == meta.session_day and _same_story(meta, other))
-        ):
+        if other is not None and same_night(meta, other):
             out.append(txt)
     return out or [target]
+
+
+def same_night(a: SessionMeta, b: SessionMeta) -> bool:
+    """Whether two tagged recordings are one game night, as
+    :func:`story_night_files` groups them: the same key, or the same
+    session day and ``_same_story``."""
+    return a.key == b.key or (a.session_day == b.session_day and _same_story(a, b))
 
 
 def earlier_session_notes(transcript_path) -> list:
