@@ -432,6 +432,25 @@ def test_a_rule_before_the_recap_does_not_hide_the_rewards(lib, tmp_path):
     assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
 
 
+def test_a_recap_cached_with_a_rule_still_posts_its_rewards(lib, tmp_path):
+    """A recap saved before the rule fix keeps '---' at the end of its
+    summary; posted from the cache (no model call), the Rewards line must
+    still be found and the post must not end in the rule (roborev #9037)."""
+    _earlier_fixture(lib, tmp_path)
+    first, late = _night_13(tmp_path)
+    cached = recaps.Recap(
+        text="plain facts",
+        topics="a",
+        summary=f"The deal went bad.\n\nRewards: {REWARDS}\n\n---",
+        model="m",
+    )
+    recaps.save([first, late], cached)
+    s = session_summary.summarise(first, lib, ask=_fake_ask(answer="unused"))
+    assert not s.generated
+    (post,) = session_summary.messages(lib, s)
+    assert post.endswith(f"The deal went bad.\n\n**Rewards:** {REWARDS}")
+
+
 def test_an_old_recap_without_a_summary_is_written_again(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     first, late = _night_13(tmp_path)
@@ -840,3 +859,27 @@ def test_an_answer_missing_its_recap_section_is_not_blamed_on_the_transcript(
         session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
     assert e.value.user_message == session_summary.NO_SUMMARY
     assert not recaps.recap_path(_night_13(tmp_path)).exists()  # nothing saved
+
+
+def test_the_callers_channel_is_their_voice_channel_on_this_server():
+    """Which table /summary, /ask, /recap, /transcript and /generate_pdf
+    mean without an id (5p3; roborev #9132)."""
+    from types import SimpleNamespace
+
+    import main
+
+    def ctx(voice_channel=None, voice_guild=None):
+        voice = None
+        if voice_channel is not None:
+            channel = SimpleNamespace(
+                id=voice_channel, guild=SimpleNamespace(id=voice_guild)
+            )
+            voice = SimpleNamespace(channel=channel)
+        return SimpleNamespace(
+            author=SimpleNamespace(voice=voice), guild_id=111, channel_id=7
+        )
+
+    assert main._caller_channel_id(ctx(999, 111)) == 999
+    assert main._caller_channel_id(ctx(999, 222)) == 7  # in voice elsewhere
+    assert main._caller_channel_id(ctx()) == 7
+    assert main._caller_channel_id(SimpleNamespace(channel_id=7)) == 7
