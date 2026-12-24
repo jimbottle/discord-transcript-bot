@@ -33,16 +33,17 @@
         return e instanceof TypeError ? "Couldn't reach the dashboard: " + e : e.message;
     }
 
-    // Choosing a campaign fills in its game and group. An id the library no
-    // longer has (templates/_tag_macros.html) carries no data-game, so
-    // choosing it again leaves game and group as they are.
+    // Choosing a campaign fills in the game and group it names. One it does
+    // not name is left as it is, as the Live picker and sessions.retag do:
+    // posting "" cleared it for the whole session (discord-transcript-bot-2d1).
+    // An id the library no longer has (templates/_tag_macros.html) names
+    // neither, so choosing it again changes nothing either.
     function fillFromCampaign(form) {
         const el = form.elements;
         const opt = el.campaign.selectedOptions[0];
-        if (opt && opt.value && opt.dataset.game !== undefined) {
-            el.game.value = opt.dataset.game || "";
-            el.group.value = opt.dataset.group || "";
-        }
+        if (!opt || !opt.value) return;
+        if (opt.dataset.game) el.game.value = opt.dataset.game;
+        if (opt.dataset.group) el.group.value = opt.dataset.group;
     }
 
     function wireEditor(form) {

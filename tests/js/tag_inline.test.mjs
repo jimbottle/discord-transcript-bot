@@ -101,6 +101,30 @@ function setup(response) {
   });
 }
 
+// A campaign that names no group or game (data-group="" data-game="") keeps
+// the row's own: posting "" cleared them for the whole session, losing its
+// group notes and game voice (discord-transcript-bot-2d1).
+{
+  const t = setup({ ok: true, status: 200, body: { updated: ["a.txt"] } });
+  t.campaign.options.push({ value: "oneshot", dataset: { game: "", group: "" } });
+  t.campaign.value = "oneshot";
+  await t.campaign.fire();
+  assert.deepEqual(t.posts[0].body, {
+    campaign: "oneshot", game: "cyberpunk-red", group: "noah-gm", whole_session: true,
+  });
+}
+
+// One that names a game but no group sets the game and keeps the group.
+{
+  const t = setup({ ok: true, status: 200, body: { updated: ["a.txt"] } });
+  t.campaign.options.push({ value: "solo-dnd", dataset: { game: "dnd5e", group: "" } });
+  t.campaign.value = "solo-dnd";
+  await t.campaign.fire();
+  assert.deepEqual(t.posts[0].body, {
+    campaign: "solo-dnd", game: "dnd5e", group: "noah-gm", whole_session: true,
+  });
+}
+
 // An unreachable dashboard is reported as such.
 {
   const t = setup(new TypeError("Failed to fetch"));
