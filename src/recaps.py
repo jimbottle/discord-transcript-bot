@@ -20,6 +20,7 @@ one function that calls a model, and nothing calls it on its own
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -298,9 +299,27 @@ def parse(answer: str):
         topics = topics[: cut if cut > 0 else TOPICS_MAX_CHARS].rstrip(", ")
     return (
         topics,
-        "\n".join(parts["summary"]).strip(),
-        "\n".join(parts["recap"]).strip(),
+        _section(parts["summary"]),
+        _section(parts["recap"]),
     )
+
+
+# A line that is only a horizontal rule: ---, ***, ___ or ===, spaced or not.
+_RULE_LINE = re.compile(r"\s*([-*_=])(\s*\1){2,}\s*")
+
+
+def _section(lines: list) -> str:
+    """A section's text without the blank and horizontal-rule lines at its
+    edges. Models often put a rule between SUMMARY and RECAP; left in, it
+    became the summary's last line, so the closing Rewards line was not
+    found, was trimmed with the story and the post ended in '---'
+    (discord-transcript-bot-buh)."""
+    lines = list(lines)
+    while lines and (not lines[-1].strip() or _RULE_LINE.fullmatch(lines[-1])):
+        lines.pop()
+    while lines and (not lines[0].strip() or _RULE_LINE.fullmatch(lines[0])):
+        lines.pop(0)
+    return "\n".join(lines).strip()
 
 
 # How the summary generator may use the campaign's notes and earlier

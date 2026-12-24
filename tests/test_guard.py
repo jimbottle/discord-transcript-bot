@@ -101,7 +101,21 @@ def test_refusal_by_the_classifier_blocks(monkeypatch):
     assert guard.check("q", api_key="k").allowed is False
 
 
-@pytest.mark.parametrize("text", ["not json", "[1]", '{"category": "ok"}'])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        "[1]",
+        '{"category": "ok"}',
+        # Outside the schema, which a local server may not enforce: each
+        # of these was read as allowed (discord-transcript-bot-9n1).
+        '{"allowed": "false", "category": "strategy", "reason": ""}',
+        '{"allowed": "false", "category": "blocked", "reason": ""}',
+        '{"allowed": 1, "category": "ok", "reason": ""}',
+        '{"allowed": true, "category": "nonsense", "reason": ""}',
+        '{"allowed": true, "reason": ""}',
+    ],
+)
 def test_unparseable_verdict_is_unavailable(monkeypatch, text):
     _use(monkeypatch, _Client(_verdict(text)))
     with pytest.raises(guard.GuardUnavailable):
