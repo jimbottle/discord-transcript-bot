@@ -859,3 +859,27 @@ def test_an_answer_missing_its_recap_section_is_not_blamed_on_the_transcript(
         session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
     assert e.value.user_message == session_summary.NO_SUMMARY
     assert not recaps.recap_path(_night_13(tmp_path)).exists()  # nothing saved
+
+
+def test_the_callers_channel_is_their_voice_channel_on_this_server():
+    """Which table /summary, /ask, /recap, /transcript and /generate_pdf
+    mean without an id (5p3; roborev #9132)."""
+    from types import SimpleNamespace
+
+    import main
+
+    def ctx(voice_channel=None, voice_guild=None):
+        voice = None
+        if voice_channel is not None:
+            channel = SimpleNamespace(
+                id=voice_channel, guild=SimpleNamespace(id=voice_guild)
+            )
+            voice = SimpleNamespace(channel=channel)
+        return SimpleNamespace(
+            author=SimpleNamespace(voice=voice), guild_id=111, channel_id=7
+        )
+
+    assert main._caller_channel_id(ctx(999, 111)) == 999
+    assert main._caller_channel_id(ctx(999, 222)) == 7  # in voice elsewhere
+    assert main._caller_channel_id(ctx()) == 7
+    assert main._caller_channel_id(SimpleNamespace(channel_id=7)) == 7
