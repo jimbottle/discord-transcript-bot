@@ -54,7 +54,7 @@ def test_export_uses_this_process_recording_then_falls_back_to_disk(
     found = tmp_path / "transcripts" / "2026-10-20_20-53-37.txt"
     monkeypatch.setattr(
         "src.sessions.latest_for_guild",
-        lambda gid, d, group=None: found if gid == 2 else None,
+        lambda gid, d, scope=None: found if gid == 2 else None,
     )
     fake = SimpleNamespace(guild_last_session_file={})
     assert VoloBot.session_file_for_export(fake, 2) == str(found)

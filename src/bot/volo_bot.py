@@ -98,18 +98,25 @@ def _sample_cpu_pct(obj):
     return pct
 
 
-def _channel_group(channel_id):
-    """The group bound to ``channel_id`` by ``discord_channels``, or None
-    (no channel, no such group, or an unreadable library)."""
-    if channel_id is None:
-        return None
+def _table_scope(channel_id) -> "sessions.TableScope":
+    """Which of a server's recordings are the caller's table's, from where
+    they are (discord-transcript-bot-5p3). In a voice channel a group
+    lists: that group's. Anywhere else (another channel, a DM): none of the
+    groups bound to their own channels, so one table never gets another's
+    session. With no groups to go by (no or an unreadable library.yml), the
+    server's recordings count only if they show a single table."""
     try:
         from src import library
 
-        return library.load().channel_group(channel_id)
-    except Exception as e:  # noqa: BLE001 - fall back to the whole server
-        logger.debug(f"channel group lookup failed: {e}")
-        return None
+        lib = library.load()
+    except Exception as e:  # noqa: BLE001 - cannot tell the tables apart
+        logger.warning(f"library unreadable, table lookup fails closed: {e}")
+        return sessions.TableScope(single_table=True)
+    group = lib.channel_group(channel_id)
+    if group is not None:
+        return sessions.TableScope(group=group)
+    bound = frozenset(g.id for g in lib.groups.values() if g.discord_channels)
+    return sessions.TableScope(exclude=bound, single_table=not lib.groups)
 
 
 def _drain_and_close(sink, guild_id: int):
@@ -777,12 +784,15 @@ class VoloBot(discord.Bot):
         the channel the command was typed in). When a group lists that
         channel in ``discord_channels``, only that group's recordings
         count, so one table of a shared server never gets another's
-        session (discord-transcript-bot-5p3)."""
-        group = _channel_group(channel_id)
+        session (discord-transcript-bot-5p3). Elsewhere (another channel,
+        a DM) the recordings of groups bound to their own channels do not
+        count, and with no library to tell tables apart the server counts
+        only when its recordings show one table (``_table_scope``)."""
+        scope = _table_scope(channel_id)
         path = self.guild_last_session_file.get(guild_id)
-        if path and group is not None:
+        if path:
             meta = sessions.read_meta(path)
-            if meta is None or meta.group != group:
+            if meta is not None and not scope.single_table and not scope.admits(meta):
                 path = None
         if path:
             if os.path.exists(path):
@@ -797,7 +807,7 @@ class VoloBot(discord.Bot):
             if sessions.meta_path(path).exists():
                 return path
         found = sessions.latest_for_guild(
-            guild_id, os.path.join(os.getcwd(), "transcripts"), group=group
+            guild_id, os.path.join(os.getcwd(), "transcripts"), scope=scope
         )
         return str(found) if found else None
 

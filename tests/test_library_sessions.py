@@ -887,9 +887,26 @@ def test_carrying_on_a_channel_keyed_session_from_another_channel(tmp_path):
 def test_latest_for_guild_can_be_held_to_one_group(tmp_path):
     a = _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
     b = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, group="side-table")
+    scope = sessions.TableScope
     assert sessions.latest_for_guild(111, tmp_path) == b
-    assert sessions.latest_for_guild(111, tmp_path, group="noah-gm") == a
-    assert sessions.latest_for_guild(111, tmp_path, group="nobody") is None
+    assert sessions.latest_for_guild(111, tmp_path, scope(group="noah-gm")) == a
+    assert sessions.latest_for_guild(111, tmp_path, scope(group="nobody")) is None
+    # another table's recordings left out
+    assert (
+        sessions.latest_for_guild(
+            111, tmp_path, scope(exclude=frozenset({"side-table"}))
+        )
+        == a
+    )
+    # no library to tell them apart: several tables in the server fail closed
+    assert sessions.latest_for_guild(111, tmp_path, scope(single_table=True)) is None
+
+
+def test_with_no_library_a_one_table_server_still_finds_its_session(tmp_path):
+    _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
+    b = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, group="noah-gm")
+    scope = sessions.TableScope(single_table=True)
+    assert sessions.latest_for_guild(111, tmp_path, scope) == b
 
 
 def test_channel_group_counts_only_channel_bindings(lib):
@@ -912,7 +929,27 @@ def test_the_latest_session_is_the_callers_tables(lib, tmp_path, monkeypatch):
     side = _table_rec(t, "2026-12-01_19-00-00", guild_id=111, group="side-table")
     main_table = _table_rec(t, "2026-12-01_20-00-00", guild_id=111, group="noah-gm")
     bot = SimpleNamespace(guild_last_session_file={111: str(main_table)})
-    assert VoloBot.session_file_for_export(bot, 111) == str(main_table)
     assert VoloBot.session_file_for_export(bot, 111, 999) == str(side)
-    # a channel no group lists: the server's latest, as before
+    # a channel no group lists, or a DM: the server-wide table's session,
+    # never the channel-bound side table's
     assert VoloBot.session_file_for_export(bot, 111, 5) == str(main_table)
+    assert VoloBot.session_file_for_export(bot, 111) == str(main_table)
+    newer_side = _table_rec(t, "2026-12-01_21-00-00", guild_id=111, group="side-table")
+    bot = SimpleNamespace(guild_last_session_file={111: str(newer_side)})
+    assert VoloBot.session_file_for_export(bot, 111, 5) == str(main_table)
+    assert VoloBot.session_file_for_export(bot, 111, 999) == str(newer_side)
+
+
+def test_with_no_readable_library_several_tables_fail_closed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.bot.volo_bot import VoloBot
+
+    monkeypatch.setenv("LIBRARY_DIR", str(tmp_path / "no-library"))
+    monkeypatch.chdir(tmp_path)
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    _table_rec(t, "2026-12-01_19-00-00", guild_id=111, group="side-table")
+    _table_rec(t, "2026-12-01_20-00-00", guild_id=111, group="noah-gm")
+    bot = SimpleNamespace(guild_last_session_file={})
+    assert VoloBot.session_file_for_export(bot, 111, 999) is None

@@ -401,25 +401,49 @@ def session_files(transcript_path) -> list:
     return files or [target]
 
 
-def latest_for_guild(guild_id, transcripts_dir, group=None) -> Optional[Path]:
-    """The newest recording tagged with ``guild_id`` in ``transcripts_dir``,
-    or None; with ``group``, the newest of that group there (one table of
-    a server that several share, discord-transcript-bot-5p3). Recording
-    names are timestamps, so name order is time order. Lets
-    /generate_pdf find the last session after /stop, /disconnect or a bot
-    restart, when no sink is left to ask."""
+@dataclass
+class TableScope:
+    """Which recordings of a server count as the caller's table
+    (discord-transcript-bot-5p3). ``group``: only that group's.
+    Otherwise none of the groups in ``exclude`` (other tables, bound to
+    their own voice channels). ``single_table``: the library could not say
+    which groups those are, so the server's recordings count only when
+    they show one table."""
+
+    group: Optional[str] = None
+    exclude: frozenset = frozenset()
+    single_table: bool = False
+
+    def admits(self, meta: "SessionMeta") -> bool:
+        if self.group is not None:
+            return meta.group == self.group
+        return meta.group not in self.exclude
+
+
+def latest_for_guild(guild_id, transcripts_dir, scope=None) -> Optional[Path]:
+    """The newest recording tagged with ``guild_id`` in ``transcripts_dir``
+    that ``scope`` (a :class:`TableScope`) admits, or None. Recording names
+    are timestamps, so name order is time order. Lets /generate_pdf find
+    the last session after /stop, /disconnect or a bot restart, when no
+    sink is left to ask."""
     d = Path(transcripts_dir)
     if guild_id is None or not d.is_dir():
         return None
+    scope = scope or TableScope()
+    found, groups = None, set()
     for txt in sorted(d.glob("*.txt"), reverse=True):
         meta = read_meta(txt)
-        if (
-            meta is not None
-            and meta.guild_id == int(guild_id)
-            and (group is None or meta.group == group)
-        ):
-            return txt
-    return None
+        if meta is None or meta.guild_id != int(guild_id):
+            continue
+        if not scope.single_table:
+            if scope.admits(meta):
+                return txt
+            continue
+        groups.add(meta.group)
+        if len(groups) > 1:
+            return None  # several tables and no way to tell which: fail closed
+        found = found or txt
+    return found
 
 
 def join(files) -> str:
