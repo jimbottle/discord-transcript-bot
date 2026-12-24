@@ -426,10 +426,21 @@ def test_real_external_bot_stops_on_sigint(tmp_path, monkeypatch):
     state files are removed."""
     import subprocess
     import sys
+    import time
 
     script = tmp_path / "main.py"
-    script.write_text("import time\ntime.sleep(30)\n")
+    ready = tmp_path / "running"
+    script.write_text(
+        f"import pathlib, time\npathlib.Path({str(ready)!r}).touch()\ntime.sleep(30)\n"
+    )
     proc = subprocess.Popen([sys.executable, str(script)], cwd=tmp_path)
+    # A SIGINT that lands while the interpreter is still starting up is
+    # printed and swallowed (KeyboardInterrupt while it checks argv[0] as
+    # an import path), and the script then runs on (discord-transcript-bot-4b2).
+    deadline = time.monotonic() + 20
+    while not ready.exists() and proc.poll() is None:
+        assert time.monotonic() < deadline, "the child never started its script"
+        time.sleep(0.02)
     health = tmp_path / "health_status.json"
     health.write_text('{"phase": "ready"}')
     monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(health))
