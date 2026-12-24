@@ -133,13 +133,15 @@ class BotManager:
         reported as the bot (discord-transcript-bot-93b). So the script
         argument itself must resolve to PROJECT_ROOT/main.py.
         """
-        if not command or not cwd:
+        if not command:
             return False
         ours = os.path.realpath(os.path.join(PROJECT_ROOT, "main.py"))
         # An absolute path survives even when it contains spaces, which
-        # the token split below would break apart.
+        # the token split below would break apart. It needs no cwd.
         if re.search(re.escape(ours) + r"(\s|$)", command):
             return True
+        if not cwd:
+            return False
         for tok in command.split()[1:]:
             if os.path.basename(tok) != "main.py":
                 continue
@@ -187,9 +189,26 @@ class BotManager:
                 pid = int(tok)
             except ValueError:
                 continue
-            if self._is_bot(pid):
+            command = self._proc_command(pid)
+            cwd = self._proc_cwd(pid)
+            if self._runs_project_main(command, cwd):
                 return pid
+            if command and cwd is None and self._relative_main(command):
+                # `python main.py` with no readable cwd may be ours: a
+                # second bot on the same token is worse than a refusal
+                # (roborev #9090).
+                raise subprocess.SubprocessError(
+                    f"could not read the working directory of pid {pid}"
+                )
         return None
+
+    @staticmethod
+    def _relative_main(command):
+        """`command` runs a main.py by a relative path."""
+        return any(
+            os.path.basename(tok) == "main.py" and not os.path.isabs(tok)
+            for tok in command.split()[1:]
+        )
 
     def _status_from_health(self, health, pid, external):
         if health is None:
@@ -329,7 +348,8 @@ class BotManager:
         if pid is not None:
             raise StartRefused(
                 f"A bot is already running or starting (pid {pid}), launched "
-                "outside the dashboard (e.g. make start). Stop it first."
+                "outside the dashboard (e.g. make start). Once it is up, stop "
+                "it here, or press Ctrl-C in its terminal."
             )
 
     @staticmethod
