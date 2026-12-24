@@ -38,6 +38,9 @@ repos:
     name: refuse AI bylines
     entry: 'Co-Authored-By: (Claude|Copilot|Cursor)|noreply@anthropic\.com|Generated with \[?Claude'
     language: pygrep
+    # GitHub writes the trailer as "Co-authored-by:" (discord-transcript-bot-vbg).
+    args:
+    - --ignore-case
     stages:
     - commit-msg
   - id: subject-72
@@ -49,7 +52,7 @@ repos:
     stages:
     - commit-msg
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.17.3
+  rev: v0.17.7
   hooks:
   - id: ruff-check
   - id: ruff-format

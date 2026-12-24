@@ -358,6 +358,20 @@ def test_a_long_summary_is_trimmed_in_the_story_never_the_rewards(lib, tmp_path)
     assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
 
 
+def test_a_rule_before_the_recap_does_not_hide_the_rewards(lib, tmp_path):
+    """A '---' between SUMMARY and RECAP ended the summary, so the Rewards
+    line was not found and was trimmed with the story
+    (discord-transcript-bot-buh)."""
+    _earlier_fixture(lib, tmp_path)
+    first = _night_13(tmp_path)[0]
+    long = " ".join(f"Sentence number {i} happened." for i in range(200))
+    answer = f"SUMMARY:\n{long}\n\nRewards: {REWARDS}\n\n---\n\nRECAP:\nfacts"
+    s = session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
+    (post,) = session_summary.messages(lib, s)
+    assert len(post) <= 2000
+    assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
+
+
 def test_an_old_recap_without_a_summary_is_written_again(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     first, late = _night_13(tmp_path)
