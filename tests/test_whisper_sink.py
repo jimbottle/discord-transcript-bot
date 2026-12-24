@@ -59,8 +59,6 @@ def _make_sink(tmp_path, monkeypatch, player_map=None):
     transcripts/ side effect lands there."""
     monkeypatch.chdir(tmp_path)
     sink = WhisperSink(
-        transcript_queue=MagicMock(),
-        loop=MagicMock(),
         data_length=50000,
         max_speakers=10,
         transcriber_type="local",
@@ -601,6 +599,27 @@ def test_transcribe_audio_forwards_configured_params_to_backend(tmp_path, monkey
     assert captured["initial_prompt"] == sink.initial_prompt
     assert captured["vad_filter"] is True
     assert captured["no_speech_threshold"] == 0.6
+    sink.close()
+
+
+def test_capture_info_records_the_decode_settings_the_backend_uses(
+    tmp_path, monkeypatch
+):
+    """3u4: MLX decodes in one greedy pass at temperature 0 and ignores
+    beam_size, best_of and VAD, so its capture info records that, not them."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink._backend = SimpleNamespace(name="mlx-whisper", model_id="repo")
+    mlx = sink._capture_session_info("s")
+    assert mlx["backend"] == "mlx-whisper" and mlx["temperature"] == 0.0
+    assert not {"beam_size", "best_of", "vad_parameters"} & set(mlx)
+    sink._backend = SimpleNamespace(name="faster-whisper", model_id="large-v3")
+    fw = sink._capture_session_info("s")
+    assert (fw["beam_size"], fw["best_of"]) == (
+        ws.WHISPER_BEAM_SIZE,
+        ws.WHISPER_BEST_OF,
+    )
+    assert fw["vad_parameters"] == {"min_silence_duration_ms": 150, "threshold": 0.8}
+    assert "temperature" not in fw
     sink.close()
 
 

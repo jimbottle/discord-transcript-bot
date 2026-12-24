@@ -474,24 +474,6 @@ def model_text(transcript: str) -> str:
     return _SPEAKER_ID.sub(r"\1:", for_model(transcript))
 
 
-def ask_context(transcript_path, lib=None):
-    """Everything /ask needs for the session ``transcript_path`` belongs to:
-    ``(text, header, note_dirs, files)``."""
-    if lib is None:
-        from src import library
-
-        lib = library.load()
-    text, meta, files = session_transcript(transcript_path)
-    # The model sees (and quotes) 12-hour times and no Discord ids; the files
-    # keep 24-hour stamps and ids.
-    text = model_text(text)
-    if meta is None:
-        return text, "", [], files
-    header = header_text(lib, meta, len(files))
-    dirs = lib.note_dirs(game=meta.game, group=meta.group, campaign=meta.campaign)
-    return text, header, dirs, files
-
-
 # ── earlier sessions (discord-transcript-bot-ij0) ─────────────────────
 
 EARLIER_PREFIX = "session-"

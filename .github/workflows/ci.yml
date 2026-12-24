@@ -80,8 +80,18 @@ jobs:
       - name: PR title is a Conventional Commit subject
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           pattern='^(feat|fix|perf|refactor|style|docs|test|build|ci|chore|revert)(\([a-z0-9-]+\))?!?: .{1,60}$'
+          # The squash commit's subject is the title plus " (#NNN)" and may
+          # be 72 characters, so the title may be 65 (#32, #37 and #43
+          # landed at 73 and 74). Dependabot writes its own titles (its group
+          # updates run to 66) and they cannot be shortened, so it is held
+          # to the pattern only.
+          if [ "${AUTHOR:-}" != "dependabot[bot]" ] && [ "${#TITLE}" -gt 65 ]; then
+            echo "::error::PR title is ${#TITLE} characters; at most 65, since the squash commit adds ' (#NNN)' to it"
+            exit 1
+          fi
           if printf '%s\n' "$TITLE" | grep -Eq "$pattern"; then
             echo "ok: $TITLE"
           else
