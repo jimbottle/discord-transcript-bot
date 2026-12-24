@@ -369,6 +369,39 @@ def test_heartbeat_loop_warns_per_stalled_guild_and_cancels_cleanly(
     assert iterations["n"] >= 1
 
 
+def test_a_stall_before_any_decode_returned_names_the_cold_model(monkeypatch, caplog):
+    """A first decode on a cold model downloads its weights (minutes): the
+    warning says so instead of calling the sink wedged (roborev #9098)."""
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(_seconds):
+        await real_sleep(0)
+
+    monkeypatch.setattr(vb_mod.asyncio, "sleep", fast_sleep)
+    fake = SimpleNamespace(_write_runtime_state=lambda: [42])
+
+    def warnings_with(returned):
+        monkeypatch.setattr(vb_mod, "decode_returned", lambda: returned)
+        caplog.clear()
+
+        async def drive():
+            task = asyncio.ensure_future(VoloBot._heartbeat_loop(fake))
+            for _ in range(3):
+                await real_sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        with caplog.at_level(logging.WARNING, logger="src.bot.volo_bot"):
+            asyncio.run(drive())
+        return [r.getMessage() for r in caplog.records if "STALLED" in r.getMessage()]
+
+    first = warnings_with(False)
+    assert first and all("make prewarm" in w for w in first)
+    later = warnings_with(True)
+    assert later and all("wedged" in w and "prewarm" not in w for w in later)
+
+
 def test_heartbeat_loop_swallows_write_errors_and_keeps_running(monkeypatch):
     """A _write_runtime_state failure is swallowed (non-cancel) so one bad
     write never kills the heartbeat; the loop keeps beating until cancelled."""

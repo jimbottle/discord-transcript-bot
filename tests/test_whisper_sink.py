@@ -1359,3 +1359,16 @@ def test_pending_work_reports_a_decode_that_never_returns(tmp_path, monkeypatch)
         time.sleep(0.01)
     assert sink.pending_work() == (0, None)
     sink.close()
+
+
+def test_the_first_returned_decode_is_noted_for_the_process(tmp_path, monkeypatch):
+    """The stall warning needs to know whether any decode has come back in
+    this run: a first one on a cold model is downloading its weights, not
+    wedged (roborev #9098). A failed decode counts, the model answered."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    monkeypatch.setattr(sink, "write_transcription_log", lambda spk, text: None)
+    monkeypatch.setattr(ws, "_FIRST_DECODE", threading.Event())
+    assert not ws.decode_returned()
+    sink._on_transcribed(0, _spk(0), _done_future(exc=RuntimeError("boom")))
+    assert ws.decode_returned()
+    sink.close()

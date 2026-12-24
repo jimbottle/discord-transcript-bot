@@ -272,6 +272,17 @@ def text_before_loop(text: str) -> str:
 MIN_CLIP_S = 0.1
 
 
+# Set once any decode has returned in this process, even a failed one: the
+# model is loaded by then. Until it is, a long first decode is a cold model
+# cache downloading its weights, which the stall warning says instead of
+# calling the sink wedged (roborev #9098).
+_FIRST_DECODE = threading.Event()
+
+
+def decode_returned() -> bool:
+    return _FIRST_DECODE.is_set()
+
+
 class WhisperSink(Sink):
     """Pycord recording sink that turns each person's speech into text.
 
@@ -976,6 +987,7 @@ class WhisperSink(Sink):
             except Exception as e:
                 logger.warning(f"Error in transcription future for {speaker.user}: {e}")
                 transcription = ""
+            _FIRST_DECODE.set()
             self._record_result(seq, speaker, transcription)
         finally:
             # Only now has the text reached the session file; this is what
