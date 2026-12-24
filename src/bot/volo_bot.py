@@ -60,6 +60,12 @@ RECORDER_STOPPED_NOTICE = (
     "Recording stopped on its own (Discord's voice receiver hit an error), "
     "so nothing is being transcribed now. Run `/scribe` to start again."
 )
+# Posted instead when the recorder stopped because Pycord dropped the voice
+# connection itself: /scribe alone cannot restart that (roborev #8989).
+VOICE_LOST_NOTICE = (
+    "Recording stopped: the bot lost its voice connection, so nothing is "
+    "being transcribed now. Run `/connect`, then `/scribe`, to start again."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -557,15 +563,27 @@ class VoloBot(discord.Bot):
             # Every deliberate stop (/stop, /disconnect, shutdown, a failed
             # start, a voice-thread restart, the bot leaving voice) clears
             # the flag before the recorder stops. Still set means Pycord
-            # stopped it on its own: its packet or event router raised.
-            # Left set, /scribe said "Already recording" and the watchdog
-            # saw no sink while nothing was transcribed (7ox).
+            # stopped it on its own: its packet or event router raised, or
+            # it dropped the voice connection itself (a failed reconnect,
+            # close code 4014/4021...; roborev #8989). Left set, /scribe
+            # said "Already recording" and the watchdog saw no sink while
+            # nothing was transcribed (7ox).
             unexpected = bool(self.guild_is_recording.get(gid))
+            notice = RECORDER_STOPPED_NOTICE
             if unexpected:
-                logger.warning(
-                    f"Guild {gid}: Pycord stopped the recorder on its own "
-                    "(see its 'Error in' log line above); recording has ended."
-                )
+                vc = getattr(self.guild_to_helper.get(gid), "vc", None)
+                if vc is not None and vc.is_connected():
+                    logger.warning(
+                        f"Guild {gid}: Pycord stopped the recorder on its own "
+                        "(see its 'Error in' log line above); recording has "
+                        "ended."
+                    )
+                else:
+                    logger.warning(
+                        f"Guild {gid}: the voice connection dropped and "
+                        "stopped the recorder; recording has ended."
+                    )
+                    notice = VOICE_LOST_NOTICE
                 self.guild_is_recording[gid] = False
             else:
                 logger.debug(f"Guild {gid}: recorder stopped.")
@@ -574,7 +592,7 @@ class VoloBot(discord.Bot):
                 return
             self._write_runtime_state()
             try:
-                await ctx.channel.send(RECORDER_STOPPED_NOTICE)
+                await ctx.channel.send(notice)
             except Exception as e:  # noqa: BLE001 - the log line stands
                 logger.warning(f"Could not post the recorder-stopped notice: {e}")
 
