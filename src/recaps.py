@@ -231,11 +231,14 @@ def load(files) -> Optional[Recap]:
     )
 
 
-def save(files, recap: Recap) -> Path:
+def save(files, recap: Recap, prints: Optional[list] = None) -> Path:
+    """Cache ``recap`` beside the session's first recording. ``prints`` is
+    the :func:`fingerprint` the recap was written from; taken now when
+    omitted, which is right only if the files cannot have changed since."""
     path = recap_path(files)
     payload = {
         "schema": SCHEMA,
-        "files": fingerprint(files),
+        "files": prints if prints is not None else fingerprint(files),
         "generated_at": recap.generated_at,
         "model": recap.model,
         "topics": recap.topics,
@@ -370,6 +373,12 @@ def generate(files, *, header: str = "", style: str = "", lib=None, ask=None) ->
         from src.llm import provider
 
         ask = provider.ask
+    # Before the transcript is read: a recording that grows during the
+    # model call must not look covered by this recap. Taken after, the
+    # grown file's size matched and load() served the recap as current
+    # (discord-transcript-bot-hms). A line landing between this and the
+    # read only makes the recap look stale, which is safe.
+    prints = fingerprint(files)
     body = sessions.model_text(sessions.join(files)).strip()
     if not body:
         raise RecapError("nothing was transcribed in this session")
@@ -395,7 +404,7 @@ def generate(files, *, header: str = "", style: str = "", lib=None, ask=None) ->
         model=result.model,
         generated_at=datetime.now().isoformat(timespec="seconds"),
     )
-    save(files, recap)
+    save(files, recap, prints)
     return recap
 
 
