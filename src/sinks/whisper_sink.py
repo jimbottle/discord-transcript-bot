@@ -308,6 +308,9 @@ class WhisperSink(Sink):
         self.audio_data = {}
         self.running = True  # cleared to stop the voice thread
         self.speakers: List[Speaker] = []  # people with buffered audio
+        # Users whose audio was dropped because max_speakers were already
+        # buffered; each is logged once (discord-transcript-bot-kt4).
+        self._capped_users = set()
         self.voice_queue = Queue()  # (user_id, pcm, arrival time) from write()
         self.executor = ThreadPoolExecutor(max_workers=transcribe_workers())
         self.player_map = {} if player_map is None else player_map
@@ -810,7 +813,14 @@ class WhisperSink(Sink):
             speaker = next((s for s in self.speakers if s.user == user_id), None)
             if speaker is not None:
                 speaker.add_chunk(pcm, arrived)
-            elif self.max_speakers < 0 or len(self.speakers) <= self.max_speakers:
+            elif self.max_speakers >= 0 and len(self.speakers) >= self.max_speakers:
+                if user_id not in self._capped_users:
+                    self._capped_users.add(user_id)
+                    logger.warning(
+                        f"Dropping audio from user {user_id}: {self.max_speakers} "
+                        "people are already being buffered (max_speakers)."
+                    )
+            else:
                 names = self.player_map.get(user_id, {})
                 self.speakers.append(
                     Speaker(
@@ -824,10 +834,17 @@ class WhisperSink(Sink):
 
     def _submit_speaker(self, speaker):
         """Hand one speaker's buffer to the executor (detached) and remove it
-        from the active list. Only the insert_voice thread calls this."""
+        from the active list. Only the insert_voice thread calls this.
+
+        A lone chunk (one 20 ms packet, a click or a breath) is too short to
+        transcribe and is dropped. Left in the list, it stayed there: that
+        user's next words were appended to it, stamped with its old time,
+        force-submitted at once as over MAX_SEGMENT_S, and split from the
+        rest of the utterance; it also held a max_speakers place
+        (discord-transcript-bot-kt4)."""
+        self.speakers.remove(speaker)
         if speaker.chunk_count <= 1:
             return
-        self.speakers.remove(speaker)
         seq = self._submit_seq
         self._submit_seq += 1
         # Tag the segment with its submission order before it goes to the

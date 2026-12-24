@@ -1170,3 +1170,59 @@ def test_speaker_accumulates_chunks_and_span():
     spk.add_chunk(b"bb", 12.5)
     assert spk.chunk_count == 2 and spk.span_s == 2.5 and spk.data == [b"aa", b"bb"]
     assert spk.first_word == 10.0 and spk.last_word == 12.5
+
+
+# ── a lone chunk is dropped, not kept (discord-transcript-bot-kt4) ──
+
+
+def test_a_lone_chunk_does_not_glue_onto_the_next_utterance(tmp_path, monkeypatch):
+    """One packet, then a pause, then real speech: the speech must be one
+    segment stamped with its own time, not the packet's."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink.SILENCE_GAP_S = 0.2
+    submitted = []
+    monkeypatch.setattr(
+        sink,
+        "transcribe",
+        lambda spk: submitted.append((spk.user, spk.first_word, spk.chunk_count)) or "",
+    )
+    old = time.time() - 600
+    sink.voice_queue.put_nowait([1, b"aa", old])  # a lone click, long ago
+    sink.running = True
+    th = threading.Thread(target=sink.insert_voice, daemon=True)
+    th.start()
+    deadline = time.time() + 2
+    while sink.speakers and time.time() < deadline:
+        time.sleep(0.02)
+    assert sink.speakers == [], "a paused lone chunk must leave the buffer"
+    start = time.time()
+    for _ in range(10):
+        sink.voice_queue.put_nowait([1, b"bb", time.time()])
+    deadline = time.time() + 3
+    while not submitted and time.time() < deadline:
+        time.sleep(0.02)
+    sink.running = False
+    th.join(timeout=2)
+    assert len(submitted) == 1
+    user, first_word, chunks = submitted[0]
+    assert user == 1 and chunks == 10
+    assert first_word >= start - 0.01
+    sink.close()
+
+
+def test_max_speakers_is_a_cap_and_a_dropped_speaker_is_logged_once(
+    tmp_path, monkeypatch, caplog
+):
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink.max_speakers = 2
+    t = time.time()
+    for uid in (1, 2, 3, 3):
+        sink.voice_queue.put_nowait([uid, b"aa", t])
+    with caplog.at_level("WARNING", logger=ws.logger.name):
+        sink._drain_voice_queue()
+    assert [s.user for s in sink.speakers] == [1, 2]
+    drops = [
+        r for r in caplog.records if "Dropping audio from user 3" in r.getMessage()
+    ]
+    assert len(drops) == 1
+    sink.close()
