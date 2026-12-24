@@ -560,12 +560,16 @@ def story_night_files(transcript_path) -> list:
     out = []
     for txt in sorted(target.parent.glob("*.txt")):
         other = read_meta(txt)
-        if other is not None and (
-            other.key == meta.key
-            or (other.session_day == meta.session_day and _same_story(meta, other))
-        ):
+        if other is not None and same_night(meta, other):
             out.append(txt)
     return out or [target]
+
+
+def same_night(a: SessionMeta, b: SessionMeta) -> bool:
+    """Whether two tagged recordings are one game night, as
+    :func:`story_night_files` groups them: the same key, or the same
+    session day and ``_same_story``."""
+    return a.key == b.key or (a.session_day == b.session_day and _same_story(a, b))
 
 
 def earlier_session_notes(transcript_path) -> list:

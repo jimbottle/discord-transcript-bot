@@ -111,6 +111,26 @@ def find(transcripts_dir, session_id, guild_id, lib=None) -> Path:
     return path
 
 
+def _includes_live(meta, files, recording) -> bool:
+    """Whether a recording being written now belongs to this session. A
+    live recording has no .txt until its first line is transcribed (after
+    /stop then /scribe, or a voice-recovery restart), so it is matched by
+    the tag /scribe wrote for it, not only by name
+    (discord-transcript-bot-zpz)."""
+    names = {f.name for f in files}
+    for live in recording:
+        if not live:
+            continue
+        live = Path(live)
+        if live.name in names:
+            return True
+        # recording paths may be relative to the bot's working directory
+        tag = sessions.read_meta(files[0].parent / live.name)
+        if tag is not None and sessions.same_night(meta, tag):
+            return True
+    return False
+
+
 def summarise(path, lib, *, recording=(), refresh=False, ask=None) -> Summary:
     """The summary of the session ``path`` belongs to. Blocking: one model
     call unless a recap is cached. ``recording`` is the files being written
@@ -121,8 +141,7 @@ def summarise(path, lib, *, recording=(), refresh=False, ask=None) -> Summary:
         raise SummaryError(NOTHING_RECORDED)
     # The night as /ask groups it, which is what the recap is checked against.
     files = sessions.story_night_files(path)
-    live = {Path(p).name for p in recording if p}
-    if live & {f.name for f in files}:
+    if _includes_live(meta, files, recording):
         raise SummaryError(STILL_RECORDING)
     if not refresh:
         cached = recaps.load(files)

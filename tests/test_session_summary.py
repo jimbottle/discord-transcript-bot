@@ -162,6 +162,39 @@ def test_a_session_still_being_recorded_is_refused(lib, tmp_path):
     )
 
 
+def test_a_restarted_recording_no_one_has_spoken_in_yet_is_refused(lib, tmp_path):
+    """After /stop then /scribe the new recording is tagged but has no .txt
+    until someone speaks; the session is still being recorded
+    (discord-transcript-bot-zpz)."""
+    _earlier_fixture(lib, tmp_path)
+    first, _ = _night_13(tmp_path)
+    restart = tmp_path / "2026-10-13_22-30-00.txt"  # tagged, no .txt yet
+    sessions.write_meta(
+        restart,
+        sessions.build_meta(
+            lib, guild_id=111, started_at=sessions.started_at_from_name(restart)
+        ),
+    )
+    seen = []
+    with pytest.raises(session_summary.SummaryError) as e:
+        session_summary.summarise(
+            first, lib, recording=[f"transcripts/{restart.name}"], ask=_fake_ask(seen)
+        )
+    assert e.value.user_message == session_summary.STILL_RECORDING
+    assert seen == []
+    # a tagged recording on another night does not block it
+    later = tmp_path / "2026-11-10_20-00-00.txt"
+    sessions.write_meta(
+        later,
+        sessions.build_meta(
+            lib, guild_id=111, started_at=sessions.started_at_from_name(later)
+        ),
+    )
+    session_summary.summarise(
+        first, lib, recording=[f"transcripts/{later.name}"], ask=_fake_ask()
+    )
+
+
 def test_silent_and_untagged_sessions_have_no_summary(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     silent = tmp_path / "2026-10-27_19-00-00.txt"  # tagged, nobody spoke
