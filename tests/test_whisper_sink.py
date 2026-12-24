@@ -568,6 +568,60 @@ def test_transcribe_audio_keeps_speech_before_a_loop(tmp_path, monkeypatch):
     sink.close()
 
 
+def test_mlx_speech_in_its_own_segment_ahead_of_a_loop_is_kept(tmp_path, monkeypatch):
+    """mlx_whisper gives every segment of a window the window's metrics, so
+    a clean segment ahead of a loop segment carries the loop's compression
+    ratio (discord-transcript-bot-x5i). Built through _normalize_mlx from
+    the shape mlx_whisper returns."""
+    from src.asr.mlx_backend import _normalize_mlx
+
+    window = {"no_speech_prob": 0.01, "avg_logprob": -0.4, "compression_ratio": 3.1}
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    sink._backend = _fake_backend(
+        _normalize_mlx(
+            [
+                {"text": " I swing at the goblin,", **window},
+                {"text": " wait wait wait wait wait wait wait", **window},
+            ]
+        )
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == " I swing at the goblin,"
+    sink.close()
+
+
+def test_a_window_that_is_all_loop_is_still_dropped(tmp_path, monkeypatch):
+    window = {"compression_ratio": 6.0, "avg_logprob": -0.3, "no_speech_prob": 0.1}
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" race race race race", **window),
+            NormalizedSegment(text=" race race race race", **window),
+        ]
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == ""
+    sink.close()
+
+
+def test_clean_segments_of_one_window_are_judged_one_by_one(tmp_path, monkeypatch):
+    """Below the repetition threshold nothing is joined, so the per-segment
+    artifact check still drops a lone artifact segment."""
+    window = {"compression_ratio": 1.2, "avg_logprob": -0.2, "no_speech_prob": 0.05}
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    seen = []
+    monkeypatch.setattr(
+        sink, "_segment_text", lambda seg: seen.append(seg.text) or seg.text
+    )
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" We hit the van.", **window),
+            NormalizedSegment(text=" Then we ran.", **window),
+        ]
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == " We hit the van. Then we ran."
+    assert seen == [" We hit the van.", " Then we ran."]
+    sink.close()
+
+
 # ── Decode params + batched CPU inference reach the model
 #    (discord-transcript-bot-std / discord-transcript-bot-ob3) ──
 
