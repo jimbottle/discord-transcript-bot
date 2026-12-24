@@ -52,6 +52,18 @@ class BotManager:
                 pass
             self._stderr_fh = None
 
+    def _fresh_stderr_log(self):
+        """Open self._stderr_log empty for a new run, keeping the previous
+        run's as bot_stderr.log.1 instead of appending to it forever, so a
+        crash shows only this run's output. The bot holds the file open
+        while it runs, so it cannot be rotated under it the way
+        .logs/bot.log is (src/utils/bot_log.py, which has the full log)."""
+        try:
+            os.replace(self._stderr_log, self._stderr_log + ".1")
+        except FileNotFoundError:
+            pass
+        return open(self._stderr_log, "w")
+
     @property
     def running(self):
         proc = self._process
@@ -196,21 +208,25 @@ class BotManager:
             # _find_bot_pid). Read health once and reuse it (no
             # double-read / TOCTOU). Skip the process lookups entirely
             # when there's no health file.
-            if self._stopping_pid is not None and self._exited(self._stopping_pid):
+            # One read: Stop's wait loop clears it from another thread, and
+            # a second read could see None (os.kill(None, 0) raises).
+            stopping = self._stopping_pid
+            if stopping is not None and self._exited(stopping):
                 # The bot we signalled is gone. Asked of the process itself,
                 # not of _find_bot_pid, so a failed lookup cannot clear it
                 # and let Stop send a second SIGINT.
-                gone, self._stopping_pid = self._stopping_pid, None
+                self._stopping_pid = None
                 # It outlived stop()'s wait, so its files still name it
                 # (discord-transcript-bot-jyd). Clear them, unless a bot
                 # started since has written its own.
-                if (self._read_health() or {}).get("pid") in (None, gone):
+                if (self._read_health() or {}).get("pid") in (None, stopping):
                     self._clear_state_files()
+                stopping = None
             health = self._read_health()
             pid = self._find_bot_pid(health) if health is not None else None
             if pid is not None:
                 result = self._status_from_health(health, pid, external=True)
-                result["stopping"] = pid == self._stopping_pid
+                result["stopping"] = pid == stopping
                 return result
             return {"status": "stopped", "pid": None, "external": False}
         rc = proc.poll()
@@ -230,15 +246,19 @@ class BotManager:
         }
 
     def _read_stderr(self):
-        if self._stderr_log and os.path.isfile(self._stderr_log):
-            try:
-                with open(self._stderr_log, "r") as f:
-                    # Return last 2000 chars to keep response reasonable
-                    content = f.read()
-                    return content[-2000:] if len(content) > 2000 else content
-            except OSError:
-                return None
-        return None
+        """The last 2000 characters of the bot's stderr, or None. Reads only
+        the end of the file: status() runs on every 3 s poll while the bot
+        reads as crashed."""
+        if not self._stderr_log:
+            return None
+        try:
+            with open(self._stderr_log, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                # 4 bytes per character at most in UTF-8
+                f.seek(max(0, f.tell() - 8000))
+                return f.read().decode("utf-8", errors="replace")[-2000:]
+        except OSError:
+            return None
 
     def start(self):
         if self.running:
@@ -250,7 +270,7 @@ class BotManager:
         self._clear_state_files()
         self._stderr_log = os.path.join(PROJECT_ROOT, ".logs", "bot_stderr.log")
         os.makedirs(os.path.dirname(self._stderr_log), exist_ok=True)
-        self._stderr_fh = open(self._stderr_log, "a")
+        self._stderr_fh = self._fresh_stderr_log()
         self._process = subprocess.Popen(
             [self._python_executable(), "main.py"],
             cwd=PROJECT_ROOT,
