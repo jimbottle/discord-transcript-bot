@@ -1362,13 +1362,26 @@ def test_pending_work_reports_a_decode_that_never_returns(tmp_path, monkeypatch)
 
 
 def test_the_first_returned_decode_is_noted_for_the_process(tmp_path, monkeypatch):
-    """The stall warning needs to know whether any decode has come back in
-    this run: a first one on a cold model is downloading its weights, not
-    wedged (roborev #9098). A failed decode counts, the model answered."""
+    """The stall warning needs to know whether the engine has answered in
+    this run: until then a long first decode is a cold model downloading
+    its weights, not a wedged sink (roborev #9098). A clip too short to
+    decode never reaches the engine, so it does not count (roborev #9181);
+    a failed engine call does, the model answered."""
     sink = _make_sink(tmp_path, monkeypatch)
-    monkeypatch.setattr(sink, "write_transcription_log", lambda spk, text: None)
     monkeypatch.setattr(ws, "_FIRST_DECODE", threading.Event())
+    calls = []
+    sink._backend = SimpleNamespace(transcribe=lambda *a, **k: calls.append(1))
+    assert sink.transcribe_audio(_wav_bytesio(0.05)) == ""
+    assert calls == [] and not ws.decode_returned()
+    # its empty result still comes back through the done-callback
+    monkeypatch.setattr(sink, "write_transcription_log", lambda spk, text: None)
+    sink._on_transcribed(0, _spk(0), _done_future(""))
     assert not ws.decode_returned()
-    sink._on_transcribed(0, _spk(0), _done_future(exc=RuntimeError("boom")))
+
+    def boom(*a, **k):
+        raise RuntimeError("engine failed")
+
+    sink._backend = SimpleNamespace(transcribe=boom)
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == ""
     assert ws.decode_returned()
     sink.close()

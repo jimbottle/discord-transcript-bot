@@ -272,7 +272,7 @@ def text_before_loop(text: str) -> str:
 MIN_CLIP_S = 0.1
 
 
-# Set once any decode has returned in this process, even a failed one: the
+# Set once the engine has returned in this process, even with an error: the
 # model is loaded by then. Until it is, a long first decode is a cold model
 # cache downloading its weights, which the stall warning says instead of
 # calling the sink wedged (roborev #9098).
@@ -796,10 +796,16 @@ class WhisperSink(Sink):
         try:
             if wav_seconds(wav) <= MIN_CLIP_S:
                 return ""
-            if self.transcriber_type == "openai":
-                text = self._transcribe_openai(wav)
-            else:
-                text = self._transcribe_local(wav)
+            try:
+                if self.transcriber_type == "openai":
+                    text = self._transcribe_openai(wav)
+                else:
+                    text = self._transcribe_local(wav)
+            finally:
+                # Returned or raised, the engine answered: its model is
+                # loaded. A clip too short to decode never gets here
+                # (roborev #9181).
+                _FIRST_DECODE.set()
             # Whole-utterance backstop for prompt echoes and artifacts that
             # slipped past the per-segment metrics.
             return self._drop_if_prompt_echo(text)
@@ -987,7 +993,6 @@ class WhisperSink(Sink):
             except Exception as e:
                 logger.warning(f"Error in transcription future for {speaker.user}: {e}")
                 transcription = ""
-            _FIRST_DECODE.set()
             self._record_result(seq, speaker, transcription)
         finally:
             # Only now has the text reached the session file; this is what
