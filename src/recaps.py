@@ -232,7 +232,8 @@ def load(files) -> Optional[Recap]:
     return Recap(
         text=text,
         topics=str(data.get("topics") or "").strip(),
-        summary=str(data.get("summary") or "").strip(),
+        # a summary cached before _section existed can end in a rule line
+        summary=_section(str(data.get("summary") or "").splitlines()),
         model=str(data.get("model") or ""),
         generated_at=str(data.get("generated_at") or ""),
     )
