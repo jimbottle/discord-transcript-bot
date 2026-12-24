@@ -78,6 +78,23 @@ def test_find_by_session_id_ignores_case_dashes_and_spaces(lib, tmp_path):
         assert sessions.find_by_session_id(tmp_path, wrong) is None
 
 
+def test_find_by_session_id_handles_non_ascii_input(lib, tmp_path):
+    """Non-ASCII made hmac.compare_digest raise TypeError, which /summary and
+    /scribe reported as a generic error (discord-transcript-bot-yj6)."""
+    _earlier_fixture(lib, tmp_path)
+    first, late = _night_13(tmp_path)
+    sid = sessions.ensure_session_id(first)
+    full_width = "".join(chr(ord(c) + 0xFEE0) if c != "-" else c for c in sid)
+    assert sessions.find_by_session_id(tmp_path, full_width) == late
+    for wrong in (
+        "ÄBCD-EFGH",
+        "Ä" + sid,
+        sid[:4] + "é" + sid[5:-1],
+        "ＡＡＡＡ-ＡＡＡＡ",
+    ):
+        assert sessions.find_by_session_id(tmp_path, wrong) is None
+
+
 def test_retagging_one_recording_away_does_not_carry_the_id_along(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     first, late = _night_13(tmp_path)
@@ -335,6 +352,20 @@ def test_a_long_summary_is_trimmed_in_the_story_never_the_rewards(lib, tmp_path)
     first = _night_13(tmp_path)[0]
     long = " ".join(f"Sentence number {i} happened." for i in range(200))
     answer = f"SUMMARY:\n{long}\n\nRewards: {REWARDS}\n\nRECAP:\nfacts"
+    s = session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
+    (post,) = session_summary.messages(lib, s)
+    assert len(post) <= 2000
+    assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
+
+
+def test_a_rule_before_the_recap_does_not_hide_the_rewards(lib, tmp_path):
+    """A '---' between SUMMARY and RECAP ended the summary, so the Rewards
+    line was not found and was trimmed with the story
+    (discord-transcript-bot-buh)."""
+    _earlier_fixture(lib, tmp_path)
+    first = _night_13(tmp_path)[0]
+    long = " ".join(f"Sentence number {i} happened." for i in range(200))
+    answer = f"SUMMARY:\n{long}\n\nRewards: {REWARDS}\n\n---\n\nRECAP:\nfacts"
     s = session_summary.summarise(first, lib, ask=_fake_ask(answer=answer))
     (post,) = session_summary.messages(lib, s)
     assert len(post) <= 2000
