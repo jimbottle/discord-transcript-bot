@@ -64,6 +64,18 @@ def command_mention(ctx, name):
     return f"`/{name}`"
 
 
+def _caller_channel_id(ctx):
+    """Where the caller is: their voice channel on this server, else the
+    channel the command was typed in. Tells which table they mean when
+    several share a server (discord-transcript-bot-5p3)."""
+    voice = getattr(getattr(ctx, "author", None), "voice", None)
+    channel = getattr(voice, "channel", None)
+    guild = getattr(getattr(channel, "guild", None), "id", None)
+    if channel is not None and guild == getattr(ctx, "guild_id", None):
+        return channel.id
+    return getattr(ctx, "channel_id", None)
+
+
 logger = logging.getLogger()  # the root logger: main.py speaks for the process
 
 # Libraries whose INFO output is noise at our level.
@@ -558,7 +570,7 @@ if __name__ == "__main__":
             # No id: this server's most recent session, resolved like /ask,
             # /recap and /transcript (discord-transcript-bot-cpc). The reply
             # names it first, so nobody mistakes it for another night.
-            path = bot.session_file_for_export(ctx.guild_id)
+            path = bot.session_file_for_export(ctx.guild_id, _caller_channel_id(ctx))
             if not path:
                 await ctx.followup.send(session_summary.NO_SESSION_YET, ephemeral=True)
                 return
@@ -671,7 +683,7 @@ if __name__ == "__main__":
         # Built from the session's transcript files, not from the sink, so it
         # works mid-session, after /stop or /disconnect, and after a restart,
         # and covers every recording of the session (fwv).
-        path = bot.session_file_for_export(ctx.guild_id)
+        path = bot.session_file_for_export(ctx.guild_id, _caller_channel_id(ctx))
         if not path:
             await ctx.respond(
                 "No transcript data yet. Start a recording first.", ephemeral=True
@@ -874,7 +886,9 @@ if __name__ == "__main__":
         # session_file_for_export, not the live sink, so /ask and /recap
         # still work after /stop, /disconnect or a restart (csk, as fwv did
         # for /generate_pdf).
-        session_file = bot.session_file_for_export(guild_id)
+        session_file = bot.session_file_for_export(
+            guild_id, _caller_channel_id(ctx) if ctx.guild_id else None
+        )
         # One object for what this question is sent with (src/campaigns.py).
         asked = (
             campaigns.for_recording(session_file).ask_context(session_file)
@@ -1069,7 +1083,7 @@ if __name__ == "__main__":
         description="Download the current or most recent session as a text file.",
     )
     async def transcript_file(ctx: discord.context.ApplicationContext):
-        path = bot.session_file_for_export(ctx.guild_id)
+        path = bot.session_file_for_export(ctx.guild_id, _caller_channel_id(ctx))
         text = sessions.session_transcript(path)[0] if path else ""
         if not text.strip():
             await ctx.respond(

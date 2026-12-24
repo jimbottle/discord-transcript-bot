@@ -745,7 +745,6 @@ def test_shutdown_stops_every_recorder_then_drains_the_sinks_together():
     one's drain, and two slow drains added up past the dashboard's stop
     wait (discord-transcript-bot-brg)."""
     import threading
-    import time
 
     events = []
     both_draining = threading.Barrier(2, timeout=5)
@@ -757,9 +756,9 @@ def test_shutdown_stops_every_recorder_then_drains_the_sinks_together():
         def stop_voice_thread(self):
             events.append(f"drain {self.gid}")
             # Each drain waits for the other: they only pass if they run
-            # at the same time.
+            # at the same time (run one after the other, the first times
+            # out and the barrier ends broken).
             both_draining.wait()
-            time.sleep(0.3)
 
         def close(self):
             events.append(f"close {self.gid}")
@@ -785,14 +784,11 @@ def test_shutdown_stops_every_recorder_then_drains_the_sinks_together():
         guild_is_recording={7: True, 8: True},
         voice_clients=list(vcs.values()),
     )
-    started = time.monotonic()
     asyncio.run(VoloBot.stop_and_cleanup(fake))
-    elapsed = time.monotonic() - started
     assert events[:2] == ["stop 7", "stop 8"]
     assert set(events[2:6]) == {"drain 7", "drain 8", "close 7", "close 8"}
     assert events[6:] == ["disconnect 7", "disconnect 8"]
     assert not both_draining.broken
-    assert elapsed < 0.55  # one drain's time, not two
     assert fake.guild_whisper_sinks == {} and fake.guild_to_helper == {}
 
 

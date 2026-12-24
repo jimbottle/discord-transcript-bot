@@ -83,10 +83,21 @@ class SessionMeta:
 
     @property
     def key(self) -> str:
-        """Recordings with equal keys are one session."""
-        owner = self.campaign or (
-            f"guild-{self.guild_id}" if self.guild_id else "untagged"
-        )
+        """Recordings with equal keys are one session. Without a campaign,
+        the table is the group, else the voice channel, else the server:
+        keyed by server alone, two tables of one server that recorded on
+        the same day without a campaign became one session, with one id
+        and joined transcripts (discord-transcript-bot-5p3)."""
+        if self.campaign:
+            owner = self.campaign
+        elif self.group:
+            owner = f"group-{self.group}"
+        elif self.guild_id and self.channel_id:
+            owner = f"guild-{self.guild_id}-channel-{self.channel_id}"
+        elif self.guild_id:
+            owner = f"guild-{self.guild_id}"
+        else:
+            owner = "untagged"
         return f"{owner}/{self.session_day}"
 
     def to_dict(self) -> dict:
@@ -238,6 +249,8 @@ def ensure_session_id(transcript_path) -> Optional[str]:
         metas = [(f, read_meta(f)) for f in sorted(files)]
         metas = [(f, m) for f, m in metas if m is not None]
         chosen = next((m.session_id for _, m in metas if m.session_id), None)
+        if chosen and _id_taken_earlier(target.parent, chosen, own.key, metas[0][0]):
+            chosen = None
         chosen = chosen or new_session_id()
         for f, m in metas:
             if m.session_id != chosen:
@@ -247,6 +260,47 @@ def ensure_session_id(transcript_path) -> Optional[str]:
     except OSError as e:
         logger.warning("could not store a session id for %s: %s", target, e)
         return None
+
+
+def _id_taken_earlier(directory, sid, key, oldest) -> bool:
+    """Whether a session other than ``key`` carries ``sid`` and began
+    before ``oldest``: two sessions once grouped as one share their id
+    until it is settled, and the older one keeps it."""
+    for txt in sorted(Path(directory).glob("*.txt")):
+        if txt.name >= Path(oldest).name:
+            break
+        m = read_meta(txt)
+        if m is not None and m.session_id == sid and m.key != key:
+            return True
+    return False
+
+
+def split_shared_ids(transcripts_dir) -> None:
+    """Give each session its own id. Recordings once grouped as one session
+    can share an id after the grouping changed (a session without a
+    campaign is now told apart by group or voice channel,
+    discord-transcript-bot-5p3); the session with the oldest recording
+    keeps the id and every other session gets a new one, so an id names
+    one table's session again. One pass; never raises."""
+    try:
+        by_id = {}
+        for txt in sorted(Path(transcripts_dir).glob("*.txt")):
+            m = read_meta(txt)
+            if m is not None and m.session_id:
+                by_id.setdefault(m.session_id, {}).setdefault(m.key, []).append(txt)
+        for keys in by_id.values():
+            if len(keys) < 2:
+                continue
+            ordered = sorted(keys.values(), key=lambda paths: paths[0].name)
+            for paths in ordered[1:]:
+                fresh = new_session_id()
+                for txt in paths:
+                    m = read_meta(txt)
+                    if m is not None:
+                        m.session_id = fresh
+                        write_meta(txt, m)
+    except OSError as e:
+        logger.warning("could not split shared session ids: %s", e)
 
 
 def continued_meta(meta: SessionMeta, earlier: SessionMeta) -> SessionMeta:
@@ -263,6 +317,11 @@ def continued_meta(meta: SessionMeta, earlier: SessionMeta) -> SessionMeta:
     meta.game = earlier.game
     meta.session_day = earlier.session_day
     meta.session_id = earlier.session_id
+    if not earlier.campaign and not earlier.group:
+        # Then the voice channel names the table (SessionMeta.key): carrying
+        # the session on from another channel must not split it.
+        meta.channel_id = earlier.channel_id
+        meta.channel = earlier.channel
     meta.source = "continued"
     return meta
 
@@ -342,17 +401,109 @@ def session_files(transcript_path) -> list:
     return files or [target]
 
 
-def latest_for_guild(guild_id, transcripts_dir) -> Optional[Path]:
+# A tag someone chose on purpose: a retag on the dashboard or by
+# scripts/tag_session.py, or a session carried on with /scribe session_id.
+DELIBERATE_SOURCES = ("manual", "continued")
+
+
+def _int_or_none(value):
+    try:
+        return None if value is None else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def table_of(meta: "SessionMeta", lib=None):
+    """The table that made a recording, or None when that cannot be told
+    (discord-transcript-bot-5p3). Without a library: its group, else its
+    voice channel, else its server (as :attr:`SessionMeta.key` tells
+    sessions apart without a campaign; a table keeps its group across
+    campaigns). With one, as the library binds tables now: a voice channel
+    bound to a group makes the recording that group's when its tag names
+    no group or one the library no longer has; a tag naming another group
+    of the library settles it only when deliberate (``DELIBERATE_SOURCES``),
+    since an automatic one predates the binding, so the recording cannot be
+    placed. Made anywhere else with no group, it takes the one group bound
+    to its whole server (:meth:`Library.server_group`). A group the library
+    does not know is kept there: with no library every tag stays its own
+    table, so a server with several still fails closed."""
+    channel = _int_or_none(meta.channel_id)
+    if meta.channel_id is not None and channel is None:
+        return None  # a hand-edited tag with a channel that is not an id
+    group = meta.group
+    if lib is not None:
+        bound = lib.channel_group(channel)
+        if bound is not None and group != bound:
+            if group not in lib.groups:  # none, or one the library dropped
+                group = bound
+            elif meta.source not in DELIBERATE_SOURCES:
+                return None
+        elif group is None:
+            group = lib.server_group(_int_or_none(meta.guild_id))
+    if group:
+        return ("group", group)
+    if channel is not None:
+        return ("channel", channel)
+    return ("server", meta.guild_id)
+
+
+def guild_tables(guild_id, transcripts_dir, lib=None) -> set:
+    """The tables (:func:`table_of`) that recorded in ``guild_id``, counting
+    a recording nobody has spoken in yet (it has only its .meta.json); one
+    that cannot be placed counts as none."""
+    d = Path(transcripts_dir)
+    if guild_id is None or not d.is_dir():
+        return set()
+    out = set()
+    for m in d.glob("*.meta.json"):
+        meta = read_meta(m.with_name(m.name[: -len(".meta.json")] + ".txt"))
+        if meta is not None and meta.guild_id == int(guild_id):
+            out.add(table_of(meta, lib))
+    out.discard(None)
+    return out
+
+
+def caller_table(guild_id, channel_id, transcripts_dir, lib=None):
+    """The table a command from ``channel_id`` (the caller's voice channel,
+    else the channel it was typed in; None from a DM) in ``guild_id``
+    means, or None when that cannot be told (discord-transcript-bot-5p3):
+    the group bound to that channel, else the one bound to the whole server;
+    else the voice channel, when a table recorded there; else the server's
+    only table, leaving out groups bound to their own channels (one table
+    never gets another's session). With two, which one the caller means
+    cannot be told, so it fails closed. ``lib`` None (unreadable): tables
+    are told apart by their tags alone."""
+    if guild_id is None:
+        return None
+    if lib is not None:
+        group = lib.channel_group(channel_id) or lib.server_group(guild_id)
+        if group:
+            return ("group", group)
+    tables = guild_tables(guild_id, transcripts_dir, lib)
+    channel = _int_or_none(channel_id)
+    if channel is not None and ("channel", channel) in tables:
+        return ("channel", channel)
+    private = (
+        {g.id for g in lib.groups.values() if g.discord_channels} if lib else set()
+    )
+    rest = {t for t in tables if not (t[0] == "group" and t[1] in private)}
+    return rest.pop() if len(rest) == 1 else None
+
+
+def latest_for_guild(guild_id, transcripts_dir, table=None, lib=None) -> Optional[Path]:
     """The newest recording tagged with ``guild_id`` in ``transcripts_dir``,
-    or None. Recording names are timestamps, so name order is time order.
-    Lets /generate_pdf find the last session after /stop, /disconnect or a
-    bot restart, when no sink is left to ask."""
+    or None; with ``table``, the newest that table made (:func:`table_of`
+    with ``lib``). Recording names are timestamps, so name order is time
+    order. Lets /generate_pdf find the last session after /stop,
+    /disconnect or a bot restart, when no sink is left to ask."""
     d = Path(transcripts_dir)
     if guild_id is None or not d.is_dir():
         return None
     for txt in sorted(d.glob("*.txt"), reverse=True):
         meta = read_meta(txt)
-        if meta is not None and meta.guild_id == int(guild_id):
+        if meta is None or meta.guild_id != int(guild_id):
+            continue
+        if table is None or table_of(meta, lib) == table:
             return txt
     return None
 
