@@ -243,6 +243,7 @@ def ensure_session_id(transcript_path) -> Optional[str]:
         own = read_meta(target)
         if own is None:
             return None
+        own = _rejoin_carried_on(target, own)
         # The sink creates the .txt on the first spoken line, so a brand-new
         # recording has only its tag and session_files does not list it.
         files = [f for f in session_files(target) if f != target] + [target]
@@ -260,6 +261,44 @@ def ensure_session_id(transcript_path) -> Optional[str]:
     except OSError as e:
         logger.warning("could not store a session id for %s: %s", target, e)
         return None
+
+
+def _rejoin_carried_on(txt, meta: SessionMeta) -> SessionMeta:
+    """A recording ``/scribe session_id:`` carried on from a session with
+    no campaign and no group, made in another voice channel before
+    :func:`continued_meta` took the channel too (5p3), has a key of its own
+    though the GM joined it to that session. It takes back that session's
+    channel, so the two stay one session rather than being split (roborev
+    #9132), but only when that session can be told: every earlier
+    recording with its id is one other table of the same server. When its
+    own channel already holds the id, or the id spans several tables (one
+    server-keyed session of two tables before 5p3), it stays where it was
+    recorded, since moving it could put one table's talk in another's
+    session. Returns ``meta``, rewritten when it moved."""
+    if meta.source != "continued" or meta.campaign or meta.group:
+        return meta
+    if not meta.session_id:
+        return meta
+    earlier = []
+    for other_txt in sorted(Path(txt).parent.glob("*.txt")):
+        if other_txt.name >= Path(txt).name:
+            break
+        other = read_meta(other_txt)
+        if other is not None and other.session_id == meta.session_id:
+            earlier.append(other)
+    if len({m.key for m in earlier}) != 1:
+        return meta
+    other = earlier[0]
+    if (
+        other.key == meta.key
+        or other.campaign
+        or other.group
+        or other.guild_id != meta.guild_id
+    ):
+        return meta
+    meta.channel_id, meta.channel = other.channel_id, other.channel
+    write_meta(txt, meta)
+    return meta
 
 
 def _id_taken_earlier(directory, sid, key, oldest) -> bool:
@@ -287,6 +326,7 @@ def split_shared_ids(transcripts_dir) -> None:
         for txt in sorted(Path(transcripts_dir).glob("*.txt")):
             m = read_meta(txt)
             if m is not None and m.session_id:
+                m = _rejoin_carried_on(txt, m)
                 by_id.setdefault(m.session_id, {}).setdefault(m.key, []).append(txt)
         for keys in by_id.values():
             if len(keys) < 2:
@@ -307,8 +347,10 @@ def continued_meta(meta: SessionMeta, earlier: SessionMeta) -> SessionMeta:
     """``meta`` (a recording that is just starting) made part of the
     session ``earlier`` belongs to: same campaign, group, game, session day
     and session id, so the two have one key and everything that works per
-    session (/ask, /summary, the PDF) reads them as one. Where and when it
-    was actually recorded stays its own. Used by ``/scribe session_id:``
+    session (/ask, /summary, the PDF) reads them as one. When it was
+    recorded stays its own, and so does where, except when the earlier
+    session has no campaign and no group: the voice channel then names the
+    table, so it is taken from the earlier session. Used by ``/scribe session_id:``
     to carry on a session after a crash or an update, also past the
     6am cutoff or after the server's default campaign changed
     (discord-transcript-bot-qef)."""

@@ -12,7 +12,7 @@ from discord.sinks.errors import RecordingException
 from src import campaigns, player_map_store, sessions
 from src.bot import command_errors
 from src.bot.health import HealthCheck
-from src.sinks.whisper_sink import WhisperSink
+from src.sinks.whisper_sink import WhisperSink, decode_returned
 
 # "openai" sends audio to the Whisper API; anything else means the local
 # engine chosen in src/asr/selection.py.
@@ -60,6 +60,12 @@ RECORDER_STOPPED_NOTICE = (
     "Recording stopped on its own (Discord's voice receiver hit an error), "
     "so nothing is being transcribed now. Run `/scribe` to start again."
 )
+# Posted instead when the recorder stopped because Pycord dropped the voice
+# connection itself: /scribe alone cannot restart that (roborev #8989).
+VOICE_LOST_NOTICE = (
+    "Recording stopped: the bot lost its voice connection, so nothing is "
+    "being transcribed now. Run `/connect`, then `/scribe`, to start again."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +102,26 @@ def _sample_cpu_pct(obj):
     obj._cpu_sample = (now_cpu, now_wall)
     obj._last_cpu_pct = pct
     return pct
+
+
+def _stall_warning(gid) -> str:
+    """The heartbeat's warning for a stalled recording. Before any decode
+    has returned in this run, a long wait is usually a cold model cache
+    downloading its weights (minutes), which /stop cannot speed up
+    (roborev #9098)."""
+    if not decode_returned():
+        return (
+            f"Recording STALLED for guild {gid}: the first transcription of "
+            f"this run has taken >{STALL_OUTPUT_AGE_S}s. If the startup check "
+            "warned that the model cache was cold, it is still downloading "
+            "the weights (make prewarm avoids this); otherwise the sink may "
+            "be stuck: try /stop then /scribe, or restart the bot."
+        )
+    return (
+        f"Recording STALLED for guild {gid}: audio is waiting but no "
+        f"transcription has finished in >{STALL_OUTPUT_AGE_S}s — the sink "
+        "may be wedged. Try /stop then /scribe, or restart the bot."
+    )
 
 
 def _library():
@@ -254,13 +280,7 @@ class VoloBot(discord.Bot):
             try:
                 await asyncio.sleep(HEARTBEAT_INTERVAL_S)
                 for gid in self._write_runtime_state():
-                    logger.warning(
-                        f"Recording STALLED for guild {gid}: audio is waiting "
-                        f"but no transcription has finished in "
-                        f">{STALL_OUTPUT_AGE_S}s — "
-                        "the sink may be wedged. Try /stop then /scribe, or "
-                        "restart the bot."
-                    )
+                    logger.warning(_stall_warning(gid))
                 cpu_alert = getattr(self, "_cpu_alert", None)
                 if cpu_alert:
                     logger.warning(cpu_alert)
@@ -557,15 +577,27 @@ class VoloBot(discord.Bot):
             # Every deliberate stop (/stop, /disconnect, shutdown, a failed
             # start, a voice-thread restart, the bot leaving voice) clears
             # the flag before the recorder stops. Still set means Pycord
-            # stopped it on its own: its packet or event router raised.
-            # Left set, /scribe said "Already recording" and the watchdog
-            # saw no sink while nothing was transcribed (7ox).
+            # stopped it on its own: its packet or event router raised, or
+            # it dropped the voice connection itself (a failed reconnect,
+            # close code 4014/4021...; roborev #8989). Left set, /scribe
+            # said "Already recording" and the watchdog saw no sink while
+            # nothing was transcribed (7ox).
             unexpected = bool(self.guild_is_recording.get(gid))
+            notice = RECORDER_STOPPED_NOTICE
             if unexpected:
-                logger.warning(
-                    f"Guild {gid}: Pycord stopped the recorder on its own "
-                    "(see its 'Error in' log line above); recording has ended."
-                )
+                vc = getattr(self.guild_to_helper.get(gid), "vc", None)
+                if vc is not None and vc.is_connected():
+                    logger.warning(
+                        f"Guild {gid}: Pycord stopped the recorder on its own "
+                        "(see its 'Error in' log line above); recording has "
+                        "ended."
+                    )
+                else:
+                    logger.warning(
+                        f"Guild {gid}: the voice connection dropped and "
+                        "stopped the recorder; recording has ended."
+                    )
+                    notice = VOICE_LOST_NOTICE
                 self.guild_is_recording[gid] = False
             else:
                 logger.debug(f"Guild {gid}: recorder stopped.")
@@ -574,7 +606,7 @@ class VoloBot(discord.Bot):
                 return
             self._write_runtime_state()
             try:
-                await ctx.channel.send(RECORDER_STOPPED_NOTICE)
+                await ctx.channel.send(notice)
             except Exception as e:  # noqa: BLE001 - the log line stands
                 logger.warning(f"Could not post the recorder-stopped notice: {e}")
 

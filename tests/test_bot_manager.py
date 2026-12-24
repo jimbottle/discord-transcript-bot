@@ -426,10 +426,21 @@ def test_real_external_bot_stops_on_sigint(tmp_path, monkeypatch):
     state files are removed."""
     import subprocess
     import sys
+    import time
 
     script = tmp_path / "main.py"
-    script.write_text("import time\ntime.sleep(30)\n")
+    ready = tmp_path / "running"
+    script.write_text(
+        f"import pathlib, time\npathlib.Path({str(ready)!r}).touch()\ntime.sleep(30)\n"
+    )
     proc = subprocess.Popen([sys.executable, str(script)], cwd=tmp_path)
+    # A SIGINT that lands while the interpreter is still starting up is
+    # printed and swallowed (KeyboardInterrupt while it checks argv[0] as
+    # an import path), and the script then runs on (discord-transcript-bot-4b2).
+    deadline = time.monotonic() + 20
+    while not ready.exists() and proc.poll() is None:
+        assert time.monotonic() < deadline, "the child never started its script"
+        time.sleep(0.02)
     health = tmp_path / "health_status.json"
     health.write_text('{"phase": "ready"}')
     monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(health))
@@ -636,6 +647,72 @@ def test_start_refuses_when_it_cannot_look_for_a_bot(monkeypatch, tmp_path):
     with pytest.raises(bm_mod.StartRefused, match="Could not check"):
         bm.start()
     assert spawned == []
+
+
+def test_start_refuses_when_a_possible_bots_directory_cannot_be_read(
+    monkeypatch, tmp_path
+):
+    """`make start` runs `python main.py`, a relative path: without its
+    working directory (lsof failed or timed out) it cannot be told from a
+    decoy, so Start refuses rather than launch a second bot on the same
+    token (roborev #9090). A main.py elsewhere by absolute path is still
+    not ours, and our own absolute path needs no directory."""
+    bm, spawned = _starter(
+        monkeypatch, tmp_path, {4321: ("./venv/bin/python main.py", None)}, "4321\n"
+    )
+    with pytest.raises(bm_mod.StartRefused, match="Could not check"):
+        bm.start()
+    assert spawned == []
+    ours = f"{PY} {os.path.join(str(tmp_path), 'main.py')}"
+    _procs(monkeypatch, bm, {4321: (ours, None)}, pgrep="4321\n")
+    with pytest.raises(bm_mod.StartRefused, match="already running"):
+        bm.start()
+    _procs(monkeypatch, bm, {4321: (f"{PY} {DECOY}", None)}, pgrep="4321\n")
+    try:
+        assert bm.start() is True
+    finally:
+        bm._close_stderr_fh()
+
+
+def test_an_unreadable_process_does_not_hide_the_bot_behind_it(monkeypatch, tmp_path):
+    """The scan looks at every match before it refuses: one unreadable
+    `python main.py` ahead of the real bot made Start say "Could not check"
+    and the status path report the bot as stopped (roborev #9176). Only
+    this user's processes are scanned: another user's cwd cannot be read,
+    and the dashboard could not signal their process anyway."""
+    bm, spawned = _starter(
+        monkeypatch,
+        tmp_path,
+        {
+            111: ("./venv/bin/python main.py", None),
+            4321: (f"{PY} main.py", str(tmp_path)),
+        },
+        "111\n4321\n",
+    )
+    with pytest.raises(
+        bm_mod.StartRefused, match=r"already running or starting \(pid 4321"
+    ):
+        bm.start()
+    assert bm._find_bot_pid() == 4321
+    calls = []
+    monkeypatch.setattr(
+        bm_mod.subprocess, "run", lambda cmd, **k: calls.append(cmd) or _FakeRun("", 1)
+    )
+    assert bm._scan_for_bot() is None
+    assert calls == [["pgrep", "-u", str(os.getuid()), "-f", "main.py"]]
+    assert spawned == []
+
+
+def test_the_refusal_says_what_can_be_done_while_the_bot_starts(monkeypatch, tmp_path):
+    """While a `make start` bot has no health file the dashboard's Stop is
+    off, so "Stop it first" was advice the page could not follow
+    (roborev #9094)."""
+    bm, _ = _starter(
+        monkeypatch, tmp_path, {4321: (f"{PY} main.py", str(tmp_path))}, "4321\n"
+    )
+    with pytest.raises(bm_mod.StartRefused) as e:
+        bm.start()
+    assert "pid 4321" in str(e.value) and "Ctrl-C" in str(e.value)
 
 
 def test_start_ignores_a_decoy_and_refuses_its_own_running_bot(monkeypatch, tmp_path):

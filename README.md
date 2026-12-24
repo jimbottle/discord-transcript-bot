@@ -157,6 +157,8 @@ Pull requests are welcome. Install the hooks once (`make hooks`), run `make pref
 
 `main` only accepts pull requests, so a release takes two steps. `scripts/release.sh X.Y.Z` on a clean, green `main` creates `release/vX.Y.Z`, bumps `project.version` in `pyproject.toml` (and `uv.lock` with it), prepends the release to [CHANGELOG.md](CHANGELOG.md) from the commits with git-cliff, commits `chore(release): vX.Y.Z` and opens a pull request. Once that is squash-merged, `scripts/release.sh --tag X.Y.Z` on an up-to-date `main` pushes a signed tag on the merge commit; the `release` workflow creates the GitHub Release.
 
+The CHANGELOG entry is written when the release branch is cut, so merge nothing else into `main` while the release PR is open. If something does merge, the entry misses it (and no later entry will list it): close the PR, delete `release/vX.Y.Z` locally and on GitHub, and run `scripts/release.sh X.Y.Z` again.
+
 ## Attribution
 
 This repository started in February 2026 as a fork of [joshinryz/volo_discord_bot](https://github.com/joshinryz/volo_discord_bot) by Josh Robinett, with contributions from Noah Feinberg (its last commits are from March 2025). That project publishes no license and its authors, contacted in 2026, have not granted one, so in October 2026 every remaining line and asset inherited from it was rewritten or replaced: the voice-connection record, the command-line parser, the PDF export and its background image, and the inherited parts of `main.py`, the bot class and the transcription sink. What `git blame` on the current tree still attributes to the upstream authors is boilerplate any implementation would share: imports, method signatures, and one-line Pycord and executor calls.

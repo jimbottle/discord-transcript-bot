@@ -1174,3 +1174,89 @@ def test_a_dropped_group_in_a_bound_channel_is_that_channels(
     export = _export(monkeypatch, tmp_path, lib.root)
     assert export(111, 5) == str(own)  # not the side table's, whatever it says
     assert export(111, 999) == str(old)  # made in its channel: the side table's
+
+
+def test_a_session_carried_on_from_another_channel_before_5p3_stays_one(tmp_path):
+    """/scribe session_id: used to copy only campaign, group, game, day and
+    id, so a recording carried on from another voice channel kept its own
+    channel. Keyed by channel since 5p3, it would be split from the session
+    the GM joined it to; it takes that session's channel back instead
+    (roborev #9132). The transcript page settles one recording on its own,
+    so both paths do it."""
+    for settle in ("split", "ensure"):
+        d = tmp_path / settle
+        d.mkdir()
+        first = _table_rec(
+            d,
+            "2026-12-01_19-00-00",
+            guild_id=111,
+            channel_id=5,
+            channel="Table",
+            session_id="AAAA-AAAA",
+        )
+        carried = _table_rec(
+            d,
+            "2026-12-01_21-00-00",
+            guild_id=111,
+            channel_id=6,
+            channel="Overflow",
+            session_id="AAAA-AAAA",
+            source="continued",
+        )
+        if settle == "split":
+            sessions.split_shared_ids(d)
+        else:
+            assert sessions.ensure_session_id(carried) == "AAAA-AAAA"
+        meta = sessions.read_meta(carried)
+        assert meta.session_id == "AAAA-AAAA", settle
+        assert meta.key == sessions.read_meta(first).key, settle
+        assert sessions.session_files(first) == [first, carried], settle
+
+
+def test_a_carried_on_recording_stays_when_its_table_cannot_be_told(tmp_path):
+    """Tables A (channel 5) and B (channel 6) once shared an id as one
+    server-keyed session; B then carried its session on from channel 6.
+    Moving that recording to the oldest recording's channel would put B's
+    talk in A's session: when its own channel already holds the id, or the
+    id spans several tables, it stays where it was recorded."""
+    _table_rec(
+        tmp_path,
+        "2026-12-01_19-00-00",
+        guild_id=111,
+        channel_id=5,
+        session_id="AAAA-AAAA",
+    )
+    b = _table_rec(
+        tmp_path,
+        "2026-12-01_19-30-00",
+        guild_id=111,
+        channel_id=6,
+        session_id="AAAA-AAAA",
+    )
+    carried = _table_rec(
+        tmp_path,
+        "2026-12-01_21-00-00",
+        guild_id=111,
+        channel_id=6,
+        session_id="AAAA-AAAA",
+        source="continued",
+    )
+    sessions.split_shared_ids(tmp_path)
+    assert sessions.read_meta(carried).channel_id == 6
+    assert sessions.read_meta(carried).session_id == sessions.read_meta(b).session_id
+    assert sessions.session_files(b) == [b, carried]
+    # an id held by two other tables: no way to tell which, so it stays
+    d = tmp_path / "two"
+    d.mkdir()
+    for stamp, ch in (("2026-12-01_19-00-00", 5), ("2026-12-01_19-30-00", 7)):
+        _table_rec(d, stamp, guild_id=111, channel_id=ch, session_id="BBBB-BBBB")
+    lone = _table_rec(
+        d,
+        "2026-12-01_21-00-00",
+        guild_id=111,
+        channel_id=6,
+        session_id="BBBB-BBBB",
+        source="continued",
+    )
+    sessions.split_shared_ids(d)
+    assert sessions.read_meta(lone).channel_id == 6
