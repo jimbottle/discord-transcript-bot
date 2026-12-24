@@ -1075,8 +1075,13 @@ def _recording_bot(monkeypatch):
     captured = {}
 
     class _VC:
+        connected = True
+
         def start_recording(self, sink, callback, *args):
             captured.update(sink=sink, callback=callback, args=args)
+
+        def is_connected(self):
+            return self.connected
 
     fake = SimpleNamespace(
         loop=None,
@@ -1118,6 +1123,28 @@ def test_recorder_stopping_on_its_own_clears_recording_and_says_so(monkeypatch):
     ctx.channel.send.assert_awaited_once()
     notice = ctx.channel.send.await_args.args[0]
     assert "/scribe" in notice and "stopped" in notice
+
+
+def test_a_recorder_stopped_by_a_dropped_voice_connection_says_so(monkeypatch):
+    """Pycord also stops the recorder when it disconnects from voice on its
+    own (a failed reconnect, close code 4014/4021...). That is not a router
+    error, and /scribe cannot restart it: the bot is no longer connected
+    (roborev #8989)."""
+    fake, ctx, captured = _recording_bot(monkeypatch)
+    sink = captured["sink"]
+    fake.guild_to_helper[5].vc.connected = False
+
+    asyncio.run(captured["callback"](sink, *captured["args"]))
+
+    assert fake.guild_is_recording == {5: False}
+    assert fake.guild_whisper_sinks == {} and sink.closed
+    notice = ctx.channel.send.await_args.args[0]
+    assert "/connect" in notice and "voice receiver" not in notice
+    # the bot-left cleanup may already have dropped the voice client
+    fake, ctx, captured = _recording_bot(monkeypatch)
+    fake.guild_to_helper.clear()
+    asyncio.run(captured["callback"](captured["sink"], *captured["args"]))
+    assert "/connect" in ctx.channel.send.await_args.args[0]
 
 
 def test_a_deliberate_stop_posts_no_notice(monkeypatch):
