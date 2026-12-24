@@ -3,7 +3,7 @@ import os
 from flask import Flask, abort, jsonify, render_template, request
 
 import answer_markdown
-from bot_manager import BotManager
+from bot_manager import BotManager, StartRefused
 from roster_service import get_roster, get_unmapped_speakers, roster_path
 from transcript_service import (
     STATE_STALE_SECONDS,
@@ -437,8 +437,13 @@ def search():
 
 @app.route("/bot/start", methods=["POST"])
 def bot_start():
+    """409 with the reason when a bot is already running, starting or
+    stopping, or when that cannot be checked (discord-transcript-bot-c96)."""
     _require_csrf_header()
-    bot.start()
+    try:
+        bot.start()
+    except StartRefused as e:
+        return jsonify({**bot.status(), "error": str(e)}), 409
     return jsonify(bot.status())
 
 

@@ -30,9 +30,14 @@ class FakeBotManager:
         self._status = {"status": "stopped", "pid": None}
         self.start_calls = 0
         self.stop_calls = 0
+        self.refuse = None  # a StartRefused message start() raises
 
     def start(self):
         self.start_calls += 1
+        if self.refuse:
+            from bot_manager import StartRefused
+
+            raise StartRefused(self.refuse)
         self._status = {"status": "ready", "pid": 12345, "checks": {}}
         return True
 
@@ -82,6 +87,23 @@ def test_post_stop_with_csrf_header_invokes_bot_stop(client, fake_bot):
     assert r.status_code == 200
     assert fake_bot.stop_calls == 1
     assert r.get_json()["status"] == "stopped"
+
+
+def test_post_start_refused_is_409_with_the_reason(client, fake_bot):
+    """discord-transcript-bot-c96: a bot started with `make start` that has
+    not written its health file yet reads "stopped"; Start says why it did
+    not launch a second one, and the page shows that reason."""
+    fake_bot.refuse = "A bot is already running or starting (pid 4321)."
+    r = client.post("/bot/start", headers={"X-Requested-With": "XMLHttpRequest"})
+    assert r.status_code == 409
+    assert r.get_json() == {
+        "status": "stopped",
+        "pid": None,
+        "error": "A bot is already running or starting (pid 4321).",
+    }
+    page = client.get("/").get_data(as_text=True)
+    assert 'id="bot-action-error"' in page
+    assert 'error.textContent = res.ok ? "" : (data.error || "");' in page
 
 
 def test_post_with_mismatched_origin_is_403(client, fake_bot):

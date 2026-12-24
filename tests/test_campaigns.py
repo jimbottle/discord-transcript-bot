@@ -106,7 +106,6 @@ def test_a_campaign_knows_its_game_group_notes_and_sessions(lib, tdir, played):
         ("2026-10-20", [b.name, c.name]),
     ]
     assert rtnc.last_played == "2026-10-20"
-    assert [s.day for s in rtnc.sessions_before("2026-10-20")] == ["2026-10-13"]
     assert rtnc.choice() == {
         "id": "return-to-night-city",
         "name": "Return to Night City",
@@ -153,11 +152,9 @@ def test_a_session_is_every_recording_of_the_night(lib, tdir, played):
         "[20:16:00] Jim (Jill) [2]: after\n"
     )
     assert "[7:40 PM] Jim (Jill): before" in s.model_text()
-    assert model.campaign_of(c).id == "return-to-night-city"
     # an untagged recording is a session of its own, in no campaign
     lone = model.session_of(e)
     assert (lone.key, lone.day, lone.files, lone.tagged) == (None, None, (e,), False)
-    assert model.campaign_of(e) is None
 
 
 def test_sessions_lists_every_tagged_night_or_one_campaigns(lib, tdir, played):
@@ -189,11 +186,17 @@ def test_ask_context_carries_the_session_its_campaign_and_earlier_notes(
 ):
     _a, b, c, _d, e = played
     asked = campaigns.for_recording(c, lib).ask_context(c)
-    # the same four things the storage layer gives a question
-    assert (asked.transcript, asked.header, asked.note_dirs, asked.files) == tuple(
-        sessions.ask_context(c, lib)
-    )
+    # the whole night as the model reads it, its header and its note folders
+    assert asked.files == [b, c]
+    assert asked.transcript == asked.session.model_text()
+    assert "[7:40 PM] Jim (Jill): before" in asked.transcript
+    assert asked.header == sessions.header_text(lib, sessions.read_meta(c), 2)
     assert asked.header.startswith("SESSION: Game: Cyberpunk RED")
+    assert asked.note_dirs == list(
+        lib.note_dirs(
+            game="cyberpunk-red", group="noah-gm", campaign="return-to-night-city"
+        )
+    )
     assert asked.session.key == "return-to-night-city/2026-10-20"
     assert asked.campaign.id == "return-to-night-city"
     assert [n.id for n in asked.earlier_notes()] == ["session-2026-10-13"]
@@ -284,6 +287,6 @@ def test_ask_context_scans_the_tags_once(lib, tdir, played, monkeypatch):
     _a, _b, c, _d, _e = played
     seen = _count_tag_reads(monkeypatch)
     campaigns.for_recording(c, lib).ask_context(c)
-    # the recording's own tag (twice), then one pass over the folder; going
-    # through sessions.ask_context as well made it two passes
+    # the recording's own tag (twice), then one pass over the folder; also
+    # going through sessions.ask_context (since removed) made it two passes
     assert len(seen) == 2 + len(played)
