@@ -212,6 +212,32 @@ def test_silent_and_untagged_sessions_have_no_summary(lib, tmp_path):
     assert e.value.user_message == session_summary.NOTHING_RECORDED
 
 
+def test_an_empty_answer_is_not_reported_as_a_silent_session(lib, tmp_path):
+    """3u4: an empty model answer was reported as 'Nothing was transcribed'."""
+    _earlier_fixture(lib, tmp_path)
+    first = _night_13(tmp_path)[0]
+    with pytest.raises(session_summary.SummaryError) as e:
+        session_summary.summarise(first, lib, ask=_fake_ask(answer=""))
+    assert e.value.user_message == session_summary.EMPTY_ANSWER
+
+
+def test_a_failed_save_is_not_reported_as_a_silent_session(lib, tmp_path, monkeypatch):
+    """3u4: an error writing the recap file was reported as 'Nothing was
+    transcribed'. It now reaches main.py's catch-all, which logs it."""
+    _earlier_fixture(lib, tmp_path)
+    first = _night_13(tmp_path)[0]
+
+    def gone(*args, **kwargs):
+        raise FileNotFoundError("transcripts folder removed")
+
+    with monkeypatch.context() as m:
+        m.setattr(recaps, "save", gone)
+        with pytest.raises(FileNotFoundError):
+            session_summary.summarise(first, lib, ask=_fake_ask())
+    # and the session is not left locked as 'already being written'
+    assert session_summary.summarise(first, lib, ask=_fake_ask()).generated
+
+
 def test_a_failed_model_call_leaves_no_lock_behind(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     first = _night_13(tmp_path)[0]
@@ -450,20 +476,95 @@ def test_disconnect_summarises_only_what_this_process_recorded():
     assert "session_file_for_export" not in body  # never an older night from disk
 
 
+def _session_id_reads(source: str) -> list:
+    """Line numbers where ``source`` reads a stored session id: the string
+    ``"session_id"`` anywhere (``d["session_id"]``, ``d.get("session_id")``,
+    ``getattr``), a ``.session_id`` that is not being assigned, or a
+    ``describe()`` dict (it carries the id) used other than one named field
+    at a time (``str(d)``, ``f"{d}"``, ``**d``, ``d.items()``)."""
+    import ast
+
+    tree = ast.parse(source)
+    parent, scope = {}, {}
+
+    def visit(node, func):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+            scope[child] = func
+            inner = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+            visit(child, child if inner else func)
+
+    visit(tree, None)
+    reads, described = [], set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and node.value == "session_id":
+            reads.append(node.lineno)
+        elif isinstance(node, ast.Attribute) and node.attr == "session_id":
+            if not isinstance(node.ctx, ast.Store):
+                reads.append(node.lineno)
+        elif (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr == "describe"
+        ):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    described.add((scope.get(node), t.id))
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and (scope.get(node), node.id) in described
+        ):
+            continue
+        up = parent[node]
+        field = isinstance(up, ast.Subscript) and isinstance(up.slice, ast.Constant)
+        get = (
+            isinstance(up, ast.Attribute)
+            and up.attr == "get"
+            and isinstance(parent[up], ast.Call)
+            and bool(parent[up].args)
+            and isinstance(parent[up].args[0], ast.Constant)
+        )
+        if not (field or get):
+            reads.append(node.lineno)
+    return sorted(reads)
+
+
 def test_discord_never_prints_the_session_id():
     """Knowing the id is what allows /summary, so only the dashboard shows
-    it: main.py and src/bot/ may pass it around but never read it out."""
+    it: main.py and src/bot/ may pass a typed id along and write one into a
+    tag, but never read a stored one out (tightened in 3u4: the old text
+    search missed ``.get("session_id")`` and a whole ``describe()`` dict)."""
     import pathlib
 
     import main
 
     root = pathlib.Path(main.__file__).parent
     for path in [root / "main.py", *sorted((root / "src" / "bot").glob("*.py"))]:
-        text = path.read_text(encoding="utf-8")
-        assert '["session_id"]' not in text and "['session_id']" not in text, path
-        for line in text.splitlines():
-            if ".session_id" in line:
-                assert "ensure_session_id" in line, (path, line)
+        assert _session_id_reads(path.read_text(encoding="utf-8")) == [], path
+
+
+def test_the_session_id_check_catches_every_way_of_reading_it():
+    for leak in (
+        'x = d["session_id"]',
+        'x = d.get("session_id")',
+        'x = getattr(meta, "session_id")',
+        "send(meta.session_id)",
+        "def f():\n    d = model.describe(p)\n    send(str(d))",
+        'def f():\n    d = model.describe(p)\n    send(f"{d}")',
+        "def f():\n    d = model.describe(p)\n    send(**d)",
+        "def f():\n    d = model.describe(p)\n    send(list(d.items()))",
+    ):
+        assert _session_id_reads(leak), leak
+    for fine in (
+        "meta.session_id = sessions.ensure_session_id(path)",
+        "find(path, session_id, guild)",
+        'def f():\n    d = model.describe(p)\n    send(d["game"], d.get("gm"))',
+        "def f():\n    d = model.describe(p)\ndef g(d):\n    send(str(d))",
+    ):
+        assert _session_id_reads(fine) == [], fine
 
 
 def test_summary_failures_are_reported_even_after_the_token_expires():

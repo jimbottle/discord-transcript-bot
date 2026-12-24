@@ -27,14 +27,6 @@ class HealthCheck:
             json.dump(payload, f)
         os.replace(tmp, STATUS_FILE)
 
-    @classmethod
-    def clear_status_file(cls):
-        """Delete the health status file."""
-        try:
-            os.remove(STATUS_FILE)
-        except FileNotFoundError:
-            pass
-
     def run_all(self, autofix: bool = False, bot=None) -> dict:
         """Run all checks, return {name: {ok, message, critical}}.
 

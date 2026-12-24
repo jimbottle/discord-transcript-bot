@@ -523,8 +523,6 @@ class VoloBot(discord.Bot):
             return
 
         sink = WhisperSink(
-            asyncio.Queue(),
-            self.loop,
             data_length=self.SINK_DATA_LENGTH,
             max_speakers=self.SINK_MAX_SPEAKERS,
             transcriber_type=self.transcriber_type,
