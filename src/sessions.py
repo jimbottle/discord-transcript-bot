@@ -17,6 +17,7 @@ import hmac
 import os
 import re
 import secrets
+import unicodedata
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -208,8 +209,17 @@ def new_session_id() -> str:
 
 
 def normalize_session_id(value) -> str:
-    """The id as compared: upper case, without dashes or spaces."""
-    return "".join(c for c in str(value or "").upper() if c.isalnum())
+    """The id as compared: upper case, letters and digits only. NFKC
+    first, so full-width characters a phone keyboard may produce become
+    ASCII. Any other non-ASCII letter or digit makes it no id at all (''):
+    an id never has one, and hmac.compare_digest refuses non-ASCII text,
+    which made a typed 'Ä' crash /summary instead of reporting an unknown
+    id (discord-transcript-bot-yj6)."""
+    text = unicodedata.normalize("NFKC", str(value or "")).upper()
+    kept = [c for c in text if c.isalnum()]
+    if not all(c.isascii() for c in kept):
+        return ""
+    return "".join(kept)
 
 
 def ensure_session_id(transcript_path) -> Optional[str]:
