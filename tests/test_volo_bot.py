@@ -916,3 +916,104 @@ def test_update_player_map_without_a_file_is_in_memory_only(monkeypatch):
     )
     assert asyncio.run(VoloBot.update_player_map(fake, ctx)) == 1
     assert fake.player_map == {5: {"player": "n", "character": "d"}}
+
+
+# ── Pycord stopping the recorder on its own (discord-transcript-bot-7ox) ──
+
+
+class _RecorderSink:
+    """Stands in for WhisperSink in start_whisper_sink."""
+
+    def __init__(self, *args, **kwargs):
+        self.session_file = "transcripts/2026-12-23_20-00-00.txt"
+        self.closed = False
+
+    def start_voice_thread(self, on_exception=None):
+        pass
+
+    def stop_voice_thread(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def _recording_bot(monkeypatch):
+    """A fake VoloBot that runs the real start_recording/start_whisper_sink
+    and keeps the callback it hands Pycord's recorder."""
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(vb_mod, "WhisperSink", _RecorderSink)
+    captured = {}
+
+    class _VC:
+        def start_recording(self, sink, callback, *args):
+            captured.update(sink=sink, callback=callback, args=args)
+
+    fake = SimpleNamespace(
+        loop=None,
+        transcriber_type="local",
+        player_map={},
+        guild_whisper_sinks={},
+        guild_last_session_file={},
+        guild_is_recording={},
+        guild_to_helper={5: SimpleNamespace(vc=_VC())},
+        _tag_session=lambda ctx, sink: None,
+        _write_runtime_state=MagicMock(),
+        SINK_DATA_LENGTH=50000,
+        SINK_MAX_SPEAKERS=10,
+    )
+    fake._close_and_clean_sink_for_guild = lambda gid: (
+        VoloBot._close_and_clean_sink_for_guild(fake, gid)
+    )
+    fake.start_whisper_sink = lambda ctx: VoloBot.start_whisper_sink(fake, ctx)
+    ctx = SimpleNamespace(guild_id=5, channel=SimpleNamespace(send=AsyncMock()))
+    assert VoloBot.start_recording(fake, ctx) is True
+    return fake, ctx, captured
+
+
+def test_recorder_stopping_on_its_own_clears_recording_and_says_so(monkeypatch):
+    """Pycord's packet or event router stops the recorder when it raises.
+    The guild was left 'recording' with no sink: /scribe said 'Already
+    recording', the dashboard showed a recording and the watchdog saw
+    nothing, while nothing was transcribed."""
+    fake, ctx, captured = _recording_bot(monkeypatch)
+    sink = captured["sink"]
+    fake._write_runtime_state.reset_mock()
+
+    asyncio.run(captured["callback"](sink, *captured["args"]))
+
+    assert fake.guild_is_recording == {5: False}
+    assert fake.guild_whisper_sinks == {}
+    assert sink.closed
+    fake._write_runtime_state.assert_called()
+    ctx.channel.send.assert_awaited_once()
+    notice = ctx.channel.send.await_args.args[0]
+    assert "/scribe" in notice and "stopped" in notice
+
+
+def test_a_deliberate_stop_posts_no_notice(monkeypatch):
+    """/stop, /disconnect, shutdown and a restart clear the flag before they
+    stop the recorder; the callback then only tears the sink down."""
+    fake, ctx, captured = _recording_bot(monkeypatch)
+    sink = captured["sink"]
+    fake.guild_is_recording[5] = False  # what VoloBot.stop_recording does first
+
+    asyncio.run(captured["callback"](sink, *captured["args"]))
+
+    assert fake.guild_whisper_sinks == {}
+    assert sink.closed
+    ctx.channel.send.assert_not_awaited()
+
+
+def test_a_stop_for_a_replaced_sink_posts_no_notice(monkeypatch):
+    """A late callback for an older sink must not end a newer recording."""
+    fake, ctx, captured = _recording_bot(monkeypatch)
+    newer = _RecorderSink()
+    fake.guild_whisper_sinks[5] = newer
+
+    asyncio.run(captured["callback"](captured["sink"], *captured["args"]))
+
+    assert fake.guild_is_recording == {5: True}
+    assert fake.guild_whisper_sinks == {5: newer} and not newer.closed
+    ctx.channel.send.assert_not_awaited()
