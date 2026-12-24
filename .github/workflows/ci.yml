@@ -25,10 +25,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # A new push to a PR supersedes its last run; a push to main does not:
-  # cancelling it left a merged commit with no CI result (0a6b160, #21;
-  # discord-transcript-bot-7q9).
+  # A PR's runs share its ref, so a new push supersedes its last run. Each
+  # push to main gets its own group: cancelling one left a merged commit
+  # with no CI result (0a6b160, #21; discord-transcript-bot-7q9), and a
+  # shared group keeps only one pending run, so a third quick merge
+  # cancelled the second's while it waited (roborev #9050).
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
