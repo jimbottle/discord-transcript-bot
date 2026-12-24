@@ -98,6 +98,19 @@ def _sample_cpu_pct(obj):
     return pct
 
 
+def _library():
+    """The library, or None when it cannot be read: tables are then told
+    apart by their tags alone, so a server with several fails closed
+    (discord-transcript-bot-5p3)."""
+    try:
+        from src import library
+
+        return library.load()
+    except Exception as e:  # noqa: BLE001 - cannot tell the tables apart
+        logger.warning(f"library unreadable, table lookup by tag only: {e}")
+        return None
+
+
 def _drain_and_close(sink, guild_id: int):
     """Stop a sink's voice thread (draining its transcriptions), then
     close it; each step guarded. The caller has already taken it out of
@@ -754,11 +767,29 @@ class VoloBot(discord.Bot):
             logger.error(f"end_recording_session: cleanup_sink failed: {e}")
         self._write_runtime_state()  # recording stopped (still connected)
 
-    def session_file_for_export(self, guild_id) -> Optional[str]:
+    def session_file_for_export(self, guild_id, channel_id=None) -> Optional[str]:
         """The recording /generate_pdf exports for ``guild_id``: the one
         this process last started there, else (after a restart) the newest
-        tagged with the guild on disk. None when there is none."""
+        tagged with the guild on disk. None when there is none.
+
+        ``channel_id`` is where the caller is (their voice channel, else
+        the channel the command was typed in; None from a DM). Only the
+        caller's table's recordings count (``sessions.caller_table``: the
+        group bound to that channel or to the whole server, else the voice
+        channel a table recorded in, else the server's only table), so one
+        table of a shared server never gets another's session; when which
+        table is meant cannot be told, None (discord-transcript-bot-5p3)."""
+        lib = _library()
+        transcripts = os.path.join(os.getcwd(), "transcripts")
+        table = sessions.caller_table(guild_id, channel_id, transcripts, lib)
+        if table is None:
+            return None
         path = self.guild_last_session_file.get(guild_id)
+        if path:
+            meta = sessions.read_meta(path)
+            # Another table's, or a tag that cannot be read: not the caller's.
+            if meta is None or sessions.table_of(meta, lib) != table:
+                path = None
         if path:
             if os.path.exists(path):
                 return path
@@ -771,9 +802,7 @@ class VoloBot(discord.Bot):
             # recording was deleted: fall back to disk.
             if sessions.meta_path(path).exists():
                 return path
-        found = sessions.latest_for_guild(
-            guild_id, os.path.join(os.getcwd(), "transcripts")
-        )
+        found = sessions.latest_for_guild(guild_id, transcripts, table=table, lib=lib)
         return str(found) if found else None
 
     async def update_player_map(self, ctx: discord.context.ApplicationContext) -> int:

@@ -343,7 +343,8 @@ def test_summary_without_an_id_takes_the_servers_most_recent_session():
     no_id = cmd[cmd.index("# No id:") :]
     no_id = no_id[: no_id.index("await _deliver_summary(")]
     # the same session /ask, /recap and /transcript use
-    assert "bot.session_file_for_export(ctx.guild_id)" in no_id
+    # (on the caller's table when several share the server, 5p3)
+    assert "bot.session_file_for_export(ctx.guild_id, _caller_channel_id(ctx))" in no_id
     assert "session_summary.NO_SESSION_YET" in no_id
     assert "session_summary.latest_notice(" in no_id
     # the notice leads the first reply, before the summary is written
@@ -798,9 +799,10 @@ def test_a_failed_fallback_delivery_is_caught_not_raised():
 def test_continuing_a_session_whose_key_cannot_match_is_not_claimed(
     lib, tmp_path, monkeypatch
 ):
-    """roborev #7158: an earlier recording tagged by hand with a group but
-    no campaign and no server has a key no new recording can share. Carrying
-    it on would leave two sessions with one id, so it is not joined."""
+    """roborev #7158: an earlier recording tagged by hand with no campaign,
+    no group and no server has a key no new recording can share. Carrying
+    it on would leave two sessions with one id, so it is not joined. (One
+    with a group can be carried on since 5p3: its key is the group.)"""
     from types import SimpleNamespace
 
     from src.bot.volo_bot import VoloBot
@@ -809,7 +811,10 @@ def test_continuing_a_session_whose_key_cannot_match_is_not_claimed(
     monkeypatch.setenv("LIBRARY_DIR", str(lib.root))
     old = tmp_path / "2026-09-01_19-00-00.txt"
     old.write_text("[19:00:00] Jim (Jill) [371]: session zero\n")
-    sessions.retag(old, lib, game="cyberpunk-red", group="noah-gm", whole_session=False)
+    sessions.retag(old, lib, game="cyberpunk-red", whole_session=False)
+    meta = sessions.read_meta(old)
+    meta.group = None
+    sessions.write_meta(old, meta)
     sid = sessions.ensure_session_id(old)
     assert sessions.read_meta(old).guild_id is None
 

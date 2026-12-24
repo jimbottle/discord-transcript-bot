@@ -4,6 +4,7 @@ import asyncio
 import os
 from types import SimpleNamespace
 
+from src import sessions
 from src.bot.volo_bot import VoloBot
 from src.transcript_lines import parse_transcript_text
 from src.utils import pdf_generator as pg
@@ -44,23 +45,32 @@ def test_export_uses_this_process_recording_then_falls_back_to_disk(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    live = tmp_path / "live.txt"
+    monkeypatch.setenv("LIBRARY_DIR", str(tmp_path / "no-library"))
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    found = t / "2026-10-20_20-53-37.txt"
+    found.write_text("x")
+    sessions.write_meta(
+        found, sessions.SessionMeta(session_day="2026-10-20", guild_id=2)
+    )
+    live = t / "2026-10-21_19-00-00.txt"
     live.write_text("x")
+    # /scribe tags every recording; one whose tag cannot be read is not
+    # trusted, since its table cannot be told (5p3).
+    sessions.write_meta(
+        live, sessions.SessionMeta(session_day="2026-10-21", guild_id=1)
+    )
     fake = SimpleNamespace(guild_last_session_file={1: str(live)})
     assert VoloBot.session_file_for_export(fake, 1) == str(live)
 
     # After a restart nothing is remembered: the newest file tagged with the
     # guild on disk is used.
-    found = tmp_path / "transcripts" / "2026-10-20_20-53-37.txt"
-    monkeypatch.setattr(
-        "src.sessions.latest_for_guild", lambda gid, d: found if gid == 2 else None
-    )
     fake = SimpleNamespace(guild_last_session_file={})
     assert VoloBot.session_file_for_export(fake, 2) == str(found)
     assert VoloBot.session_file_for_export(fake, 3) is None
 
     # A remembered file that was deleted from the dashboard falls through too.
-    fake = SimpleNamespace(guild_last_session_file={2: str(tmp_path / "gone.txt")})
+    fake = SimpleNamespace(guild_last_session_file={2: str(t / "gone.txt")})
     assert VoloBot.session_file_for_export(fake, 2) == str(found)
 
 
@@ -80,15 +90,20 @@ def test_a_recording_nobody_has_spoken_in_keeps_its_session(tmp_path, monkeypatc
     from src import sessions
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        "src.sessions.latest_for_guild", lambda gid, d: tmp_path / "older.txt"
+    monkeypatch.setenv("LIBRARY_DIR", str(tmp_path / "no-library"))
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    older = t / "2026-10-20_19-00-00.txt"
+    older.write_text("[19:00:00] A (B) [1]: last week\n")
+    sessions.write_meta(
+        older, sessions.SessionMeta(session_day="2026-10-20", campaign="c", guild_id=1)
     )
     meta = sessions.SessionMeta(session_day="2026-10-27", campaign="c", guild_id=1)
 
-    earlier = tmp_path / "2026-10-27_19-00-00.txt"
+    earlier = t / "2026-10-27_19-00-00.txt"
     earlier.write_text("[19:01:00] A (B) [1]: before the restart\n")
     sessions.write_meta(earlier, meta)
-    fresh = tmp_path / "2026-10-27_20-00-00.txt"
+    fresh = t / "2026-10-27_20-00-00.txt"
     sessions.write_meta(fresh, meta)
 
     fake = SimpleNamespace(guild_last_session_file={1: str(fresh)})
@@ -97,9 +112,10 @@ def test_a_recording_nobody_has_spoken_in_keeps_its_session(tmp_path, monkeypatc
     assert "before the restart" in sessions.session_transcript(path)[0]
 
     # A new session nobody has spoken in: empty, not the older session.
-    lonely = tmp_path / "2026-11-03_19-00-00.txt"
+    lonely = t / "2026-11-03_19-00-00.txt"
     sessions.write_meta(
-        lonely, sessions.SessionMeta(session_day="2026-11-03", campaign="c")
+        lonely,
+        sessions.SessionMeta(session_day="2026-11-03", campaign="c", guild_id=1),
     )
     fake = SimpleNamespace(guild_last_session_file={1: str(lonely)})
     path = VoloBot.session_file_for_export(fake, 1)

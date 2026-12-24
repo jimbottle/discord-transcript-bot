@@ -93,6 +93,10 @@ def list_transcripts():
 
     lib = _library()
     files = sorted(TRANSCRIPTS_DIR.glob("*.txt"), reverse=True)
+    # One id per session: recordings once grouped as one session (by server,
+    # before a campaign-less session was told apart by group or channel)
+    # can share an id until settled (discord-transcript-bot-5p3).
+    sessions.split_shared_ids(TRANSCRIPTS_DIR)
     metas = {f: sessions.read_meta(f) for f in files}
     # Give sessions tagged before ids existed their id (written once).
     for f, m in metas.items():
