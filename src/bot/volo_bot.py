@@ -33,11 +33,14 @@ BOT_STATE_FILE = os.path.join(os.getcwd(), ".logs", "bot_state.json")
 # `updated_at` is a real liveness signal) and flags a recording guild whose
 # transcript output has stalled while audio keeps backing up in the queue.
 HEARTBEAT_INTERVAL_S = 30
-# A recording guild is "stalled" when no transcription has finished in this
-# long AND audio is piling up in the sink's queue (the unambiguous wedged-
-# pipeline case — not just a quiet room, where the queue stays shallow).
-# "Finished" counts results the sink dropped as noise: a quiet room with a
-# noisy mic grows no transcript but is healthy (discord-transcript-bot-v8i).
+# A recording guild is "stalled" when transcriptions are pending and none
+# has finished in this long (a hung decode: the voice thread keeps the
+# queue empty, so queue depth never shows it, discord-transcript-bot-aw7),
+# or when audio piles up in the sink's queue with nothing finishing (the
+# voice thread itself has stopped). A quiet room has nothing pending and a
+# shallow queue. "Finished" counts results the sink dropped as noise: a
+# quiet room with a noisy mic grows no transcript but is healthy
+# (discord-transcript-bot-v8i).
 STALL_OUTPUT_AGE_S = 120
 STALL_QUEUE_DEPTH = 25
 # CPU spin detector (discord-transcript-bot-309): process CPU% is sampled
@@ -230,7 +233,7 @@ class VoloBot(discord.Bot):
     async def _heartbeat_loop(self):
         """Refresh bot_state.json on a fixed cadence so the dashboard can
         tell a live-but-quiet bot from a dead one, and log a loud warning
-        when a recording guild's pipeline has stalled (audio queuing but
+        when a recording guild's pipeline has stalled (audio waiting but
         nothing transcribed). Fully guarded — a heartbeat failure is a
         dashboard nicety and must never crash the bot.
         """
@@ -239,7 +242,7 @@ class VoloBot(discord.Bot):
                 await asyncio.sleep(HEARTBEAT_INTERVAL_S)
                 for gid in self._write_runtime_state():
                     logger.warning(
-                        f"Recording STALLED for guild {gid}: audio is queuing "
+                        f"Recording STALLED for guild {gid}: audio is waiting "
                         f"but no transcription has finished in "
                         f">{STALL_OUTPUT_AGE_S}s — "
                         "the sink may be wedged. Try /stop then /scribe, or "
@@ -361,11 +364,30 @@ class VoloBot(discord.Bot):
                             queue_depth = vq.qsize()
                         except Exception:  # noqa: BLE001
                             queue_depth = 0
+                    # Transcriptions submitted and not finished, and how
+                    # long they have gone without a result (aw7).
+                    inflight, waiting_since = 0, None
+                    pending = getattr(sink, "pending_work", None)
+                    if callable(pending):
+                        try:
+                            inflight, waiting_since = pending()
+                        except Exception:  # noqa: BLE001
+                            inflight, waiting_since = 0, None
+                    work_age = (
+                        now - waiting_since
+                        if isinstance(waiting_since, (int, float))
+                        else None
+                    )
                     stalled = bool(
                         recording
-                        and queue_depth >= STALL_QUEUE_DEPTH
-                        and output_age is not None
-                        and output_age > STALL_OUTPUT_AGE_S
+                        and (
+                            (work_age is not None and work_age > STALL_OUTPUT_AGE_S)
+                            or (
+                                queue_depth >= STALL_QUEUE_DEPTH
+                                and output_age is not None
+                                and output_age > STALL_OUTPUT_AGE_S
+                            )
+                        )
                     )
                     if stalled:
                         stalled_gids.append(gid)
@@ -382,6 +404,7 @@ class VoloBot(discord.Bot):
                                 round(output_age, 1) if output_age is not None else None
                             ),
                             "queue_depth": queue_depth,
+                            "inflight": inflight,
                             "stalled": stalled,
                             # Current voice-channel roster so the dashboard
                             # can offer to name people who are present but
@@ -816,12 +839,19 @@ class VoloBot(discord.Bot):
         on_voice_state_update, whose sink teardown ran in a thread nobody
         awaited: "Shutdown cleanup finished" was logged with transcriptions
         still in flight, and they reached the file only because Python
-        joins executor threads at exit."""
+        joins executor threads at exit.
+
+        Every recorder is stopped before any sink drains, and the sinks
+        drain at the same time: one guild after another let a second guild
+        keep recording through the first one's drain, and two busy guilds
+        needed up to twice DRAIN_TIMEOUT_S, past the dashboard's
+        OWN_STOP_WAIT_S (discord-transcript-bot-brg)."""
         try:
             # Stop the liveness heartbeat so it doesn't rewrite state mid-
             # teardown or outlive the shutdown.
             if self._heartbeat_task is not None:
                 self._heartbeat_task.cancel()
+            draining = []
             for guild_id in list(self.guild_whisper_sinks):
                 self.guild_is_recording[guild_id] = False
                 # Taken out of the registry before the recorder stops:
@@ -837,13 +867,20 @@ class VoloBot(discord.Bot):
                         vc.stop_recording()
                 except Exception as e:  # noqa: BLE001 - teardown continues
                     logger.debug(f"Shutdown: stop_recording for {guild_id}: {e}")
-                if sink is None:
-                    continue
-                # Joins the voice thread (which flushes every buffered
-                # speaker), waits up to DRAIN_TIMEOUT_S for the in-flight
-                # transcriptions, then closes the file; off the loop.
-                await asyncio.to_thread(_drain_and_close, sink, guild_id)
-                logger.debug(f"Sink for guild {guild_id} closed at shutdown.")
+                if sink is not None:
+                    draining.append((guild_id, sink))
+            # Each joins its voice thread (which flushes every buffered
+            # speaker), waits up to DRAIN_TIMEOUT_S for the in-flight
+            # transcriptions, then closes the file; off the loop, together.
+            # _drain_and_close guards its own steps and never raises.
+            await asyncio.gather(
+                *(
+                    asyncio.to_thread(_drain_and_close, sink, guild_id)
+                    for guild_id, sink in draining
+                )
+            )
+            if draining:
+                logger.debug(f"Sinks closed at shutdown: {[g for g, _ in draining]}")
             for vc in list(self.voice_clients):
                 try:
                     await vc.disconnect(force=True)
