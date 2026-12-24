@@ -240,6 +240,17 @@ def _same_window_runs(segments):
     return runs
 
 
+def _joined(segments) -> NormalizedSegment:
+    """Segments of one decoding window as one, with the window's metrics."""
+    first = segments[0]
+    return NormalizedSegment(
+        text="".join(getattr(g, "text", "") or "" for g in segments),
+        no_speech_prob=getattr(first, "no_speech_prob", 0.0) or 0.0,
+        avg_logprob=getattr(first, "avg_logprob", 0.0) or 0.0,
+        compression_ratio=getattr(first, "compression_ratio", 1.0) or 1.0,
+    )
+
+
 def text_before_loop(text: str) -> str:
     """The words said before a repetition loop that runs to the end of
     ``text``, or ``""`` when there is no such loop or fewer than
@@ -697,18 +708,25 @@ class WhisperSink(Sink):
         them in a segment of their own; judged alone, that segment had the
         loop's compression ratio, no loop to cut, and was dropped with it
         (discord-transcript-bot-x5i). Otherwise each segment is judged on
-        its own, as before."""
+        its own, as before. A join closes as soon as its text ends in a
+        loop with words before it to keep, and what follows is judged on its
+        own, so joining only ever adds the words before a loop: a
+        whole-window join with a segment after the loop had no loop at its
+        end and dropped everything (roborev #9121), and closing at a segment
+        that is all repetition dropped the words a later loop would have
+        kept (roborev #9185)."""
         out = []
         for group in _same_window_runs(segments):
             cr = getattr(group[0], "compression_ratio", 1.0) or 1.0
             if len(group) > 1 and cr > WHISPER_DROP_COMPRESSION_RATIO:
-                joined = NormalizedSegment(
-                    text="".join(getattr(g, "text", "") or "" for g in group),
-                    no_speech_prob=getattr(group[0], "no_speech_prob", 0.0) or 0.0,
-                    avg_logprob=getattr(group[0], "avg_logprob", 0.0) or 0.0,
-                    compression_ratio=cr,
-                )
-                out.append(self._segment_text(joined))
+                chunk = []
+                for seg in group:
+                    chunk.append(seg)
+                    joined = _joined(chunk)
+                    if text_before_loop(joined.text.strip()):
+                        out.append(self._segment_text(joined))
+                        chunk = []
+                out.extend(self._segment_text(g) for g in chunk)
             else:
                 out.extend(self._segment_text(g) for g in group)
         return "".join(out)

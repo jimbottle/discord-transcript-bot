@@ -589,6 +589,58 @@ def test_mlx_speech_in_its_own_segment_ahead_of_a_loop_is_kept(tmp_path, monkeyp
     sink.close()
 
 
+def test_a_segment_after_the_loop_does_not_cost_the_words_before_it(
+    tmp_path, monkeypatch
+):
+    """Joining a whole repetitive window hid a loop that a later segment
+    followed: the join had no loop at its end, so everything was dropped,
+    where judging the segments one by one kept the words before the loop
+    (roborev #9121). A join closes where a loop ends, and what follows is
+    judged on its own; two loops each keep their own words."""
+    window = {"no_speech_prob": 0.01, "avg_logprob": -0.4, "compression_ratio": 3.1}
+    sink = _make_sink(tmp_path, monkeypatch, player_map={})
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(
+                text=" I swing at the goblin goblin goblin goblin", **window
+            ),
+            NormalizedSegment(text=" Okay.", **window),
+        ]
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == " I swing at the"
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" I cast fire fire fire fire", **window),
+            NormalizedSegment(text=" then we run run run run", **window),
+        ]
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == " I cast then we"
+    # a segment that is all repetition does not close the join early: the
+    # words before the loop that ends the window are kept (roborev #9185)
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" No, no, no, no.", **window),
+            NormalizedSegment(
+                text=" Wait, I swing at the goblin goblin goblin goblin", **window
+            ),
+        ]
+    )
+    assert (
+        sink.transcribe_audio(_wav_bytesio(0.5))
+        == " No, no, no, no. Wait, I swing at the"
+    )
+    # a loop split over two segments still keeps the words ahead of it
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" I swing at the", **window),
+            NormalizedSegment(text=" goblin goblin", **window),
+            NormalizedSegment(text=" goblin goblin goblin", **window),
+        ]
+    )
+    assert sink.transcribe_audio(_wav_bytesio(0.5)) == " I swing at the"
+    sink.close()
+
+
 def test_a_window_that_is_all_loop_is_still_dropped(tmp_path, monkeypatch):
     window = {"compression_ratio": 6.0, "avg_logprob": -0.3, "no_speech_prob": 0.1}
     sink = _make_sink(tmp_path, monkeypatch, player_map={})
