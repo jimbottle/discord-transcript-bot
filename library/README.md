@@ -50,9 +50,10 @@ the session. Without a campaign, the group stands in for it, else the voice chan
 two tables sharing a server never become one session. `/summary`, `/ask`, `/recap`,
 `/transcript` and `/generate_pdf` without an id take the latest session of your table: the
 group bound to the voice channel you are in (else the channel you typed in), else the one
-group bound to the whole server, else the voice channel you are in if a table recorded
-there. Anywhere else they take the server's only table, never a group bound to its own
-channels, and nothing when the server has several: join your table's voice channel. A
+group bound to the whole server, else, if a table recorded in the voice channel you are
+in, the table that recorded there last, whatever campaign it picked. Anywhere else they
+take the server's only table, and nothing when the server has several: join your table's
+voice channel. A group bound to its own channels is reached only from them. A
 recording made in a group's channel is that group's unless it was retagged to another
 group on the dashboard. `/ask`, in Discord and on the dashboard, reads every recording of the session,
 oldest first with a `--- recording resumed at HH:MM:SS ---` line between them, and is told

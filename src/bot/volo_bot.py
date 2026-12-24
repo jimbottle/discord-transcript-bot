@@ -807,8 +807,9 @@ class VoloBot(discord.Bot):
         ``channel_id`` is where the caller is (their voice channel, else
         the channel the command was typed in; None from a DM). Only the
         caller's table's recordings count (``sessions.caller_table``: the
-        group bound to that channel or to the whole server, else the voice
-        channel a table recorded in, else the server's only table), so one
+        group bound to that channel or to the whole server, else the table
+        that last recorded in that voice channel, else the server's only
+        table; never a group bound to other channels), so one
         table of a shared server never gets another's session; when which
         table is meant cannot be told, None (discord-transcript-bot-5p3)."""
         lib = _library()

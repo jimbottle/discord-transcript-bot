@@ -489,18 +489,25 @@ def table_of(meta: "SessionMeta", lib=None):
     return ("server", meta.guild_id)
 
 
+def _guild_recordings(guild_id, transcripts_dir) -> list:
+    """The tags of every recording made in ``guild_id``, oldest first,
+    counting one nobody has spoken in yet (it has only its .meta.json)."""
+    d = Path(transcripts_dir)
+    if guild_id is None or not d.is_dir():
+        return []
+    out = []
+    for m in sorted(d.glob("*.meta.json")):
+        meta = read_meta(m.with_name(m.name[: -len(".meta.json")] + ".txt"))
+        if meta is not None and meta.guild_id == int(guild_id):
+            out.append(meta)
+    return out
+
+
 def guild_tables(guild_id, transcripts_dir, lib=None) -> set:
     """The tables (:func:`table_of`) that recorded in ``guild_id``, counting
     a recording nobody has spoken in yet (it has only its .meta.json); one
     that cannot be placed counts as none."""
-    d = Path(transcripts_dir)
-    if guild_id is None or not d.is_dir():
-        return set()
-    out = set()
-    for m in d.glob("*.meta.json"):
-        meta = read_meta(m.with_name(m.name[: -len(".meta.json")] + ".txt"))
-        if meta is not None and meta.guild_id == int(guild_id):
-            out.add(table_of(meta, lib))
+    out = {table_of(m, lib) for m in _guild_recordings(guild_id, transcripts_dir)}
     out.discard(None)
     return out
 
@@ -510,26 +517,48 @@ def caller_table(guild_id, channel_id, transcripts_dir, lib=None):
     else the channel it was typed in; None from a DM) in ``guild_id``
     means, or None when that cannot be told (discord-transcript-bot-5p3):
     the group bound to that channel, else the one bound to the whole server;
-    else the voice channel, when a table recorded there; else the server's
-    only table, leaving out groups bound to their own channels (one table
-    never gets another's session). With two, which one the caller means
-    cannot be told, so it fails closed. ``lib`` None (unreadable): tables
-    are told apart by their tags alone."""
+    else, when a table recorded in that channel, the table of the newest
+    recording made there, whatever group of the library its tag names
+    (roborev #9158);
+    else the server's only table. A group bound to its own channels is
+    reached only from them: met anywhere else it is counted, so it is
+    never mistaken for the server having one table, and never returned
+    (one table never gets another's session). With two, which one the
+    caller means cannot be told, so it fails closed; a recording that
+    cannot be placed counts as a table of its own. A voice channel gives a
+    group's table only when the library knows that group; ``lib`` None
+    (unreadable): tables are told apart by their tags alone."""
     if guild_id is None:
         return None
     if lib is not None:
         group = lib.channel_group(channel_id) or lib.server_group(guild_id)
         if group:
             return ("group", group)
-    tables = guild_tables(guild_id, transcripts_dir, lib)
-    channel = _int_or_none(channel_id)
-    if channel is not None and ("channel", channel) in tables:
-        return ("channel", channel)
     private = (
-        {g.id for g in lib.groups.values() if g.discord_channels} if lib else set()
+        {("group", g.id) for g in lib.groups.values() if g.discord_channels}
+        if lib
+        else set()
     )
-    rest = {t for t in tables if not (t[0] == "group" and t[1] in private)}
-    return rest.pop() if len(rest) == 1 else None
+    known = set(lib.groups) if lib else set()
+    recordings = _guild_recordings(guild_id, transcripts_dir)
+    channel = _int_or_none(channel_id)
+    here = [m for m in recordings if channel and _int_or_none(m.channel_id) == channel]
+    if here:
+        table = table_of(here[-1], lib)
+        if table in private:
+            return None
+        # A group's tag is taken from the channel only when the library
+        # knows the group: unread, empty or dropping it, its binding
+        # cannot be checked (library.load never raises).
+        if table == ("channel", channel) or (
+            table is not None and table[0] == "group" and table[1] in known
+        ):
+            return table
+    # One that cannot be placed counts as another table (None).
+    tables = {table_of(m, lib) for m in recordings}
+    if len(tables) != 1 or None in tables or tables & private:
+        return None
+    return tables.pop()
 
 
 def latest_for_guild(guild_id, transcripts_dir, table=None, lib=None) -> Optional[Path]:

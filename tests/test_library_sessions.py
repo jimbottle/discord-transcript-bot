@@ -970,6 +970,73 @@ def test_tables_without_a_group_are_told_apart_by_channel(tmp_path):
     assert sessions.caller_table(111, 7, tmp_path) is None
 
 
+def test_in_an_unbound_server_a_group_tagged_table_is_found_by_its_channel(
+    lib, tmp_path
+):
+    """Server 222 binds no group. Table 1 picked a noah-gm campaign on the
+    Live page in voice channel 5; table 2 records untagged in channel 6
+    (roborev #9158). Each gets its own channel's session, and from a text
+    channel which table is meant cannot be told."""
+    b = _table_rec(
+        tmp_path, "2026-12-01_19-30-00", guild_id=222, channel_id=5, group="noah-gm"
+    )
+    c = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=222, channel_id=6)
+    mine = sessions.caller_table(222, 5, tmp_path, lib)
+    assert mine == ("group", "noah-gm")
+    assert sessions.latest_for_guild(222, tmp_path, mine, lib) == b
+    theirs = sessions.caller_table(222, 6, tmp_path, lib)
+    assert sessions.latest_for_guild(222, tmp_path, theirs, lib) == c
+    assert sessions.caller_table(222, 7, tmp_path, lib) is None
+    # with no readable library which groups are bound to their own
+    # channels cannot be told, so a group's tag is not trusted by channel:
+    # several tables fail closed, as everywhere else without one
+    assert sessions.caller_table(222, 5, tmp_path) is None
+    assert sessions.caller_table(222, 7, tmp_path) is None
+    assert sessions.latest_for_guild(222, tmp_path, ("channel", 6)) == c
+    assert sessions.caller_table(222, 6, tmp_path) == ("channel", 6)
+
+
+def test_a_group_bound_to_its_own_channels_is_never_reached_from_another(lib, tmp_path):
+    """side-table is bound to channel 999. Its recordings made in channel 5
+    of server 222, which binds nothing, are not the session of whoever sits
+    in channel 5 or types in a text channel there, and they are not left
+    out of the count: channel 6's table is no longer the server's only one
+    (roborev #9158)."""
+    _table_rec(
+        tmp_path, "2026-12-01_19-00-00", guild_id=222, channel_id=5, group="side-table"
+    )
+    c = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=222, channel_id=6)
+    assert sessions.caller_table(222, 5, tmp_path, lib) is None
+    assert sessions.caller_table(222, 7, tmp_path, lib) is None
+    own = sessions.caller_table(222, 6, tmp_path, lib)
+    assert sessions.latest_for_guild(222, tmp_path, own, lib) == c
+    # its only table, but bound to channels it is not in: still nothing
+    assert sessions.caller_table(333, 7, tmp_path, lib) is None
+    _table_rec(
+        tmp_path, "2026-12-01_21-00-00", guild_id=333, channel_id=5, group="side-table"
+    )
+    assert sessions.caller_table(333, 7, tmp_path, lib) is None
+    # a group bound to the whole server elsewhere is an ordinary table here
+    _table_rec(
+        tmp_path, "2026-12-01_21-30-00", guild_id=444, channel_id=5, group="noah-gm"
+    )
+    assert sessions.caller_table(444, 7, tmp_path, lib) == ("group", "noah-gm")
+    # and alone in its server with no readable library, still that server's
+    assert sessions.caller_table(444, 5, tmp_path) == ("group", "noah-gm")
+
+
+def test_a_recording_that_cannot_be_placed_counts_as_another_table(lib, tmp_path):
+    """Made in side-table's channel 999 but tagged noah-gm by the bot, so
+    whose it is cannot be told: the server is not taken to have only
+    channel 6's table."""
+    _table_rec(
+        tmp_path, "2026-12-01_19-00-00", guild_id=555, channel_id=999, group="noah-gm"
+    )
+    _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=555, channel_id=6)
+    assert sessions.caller_table(555, 7, tmp_path, lib) is None
+    assert sessions.caller_table(555, 6, tmp_path, lib) == ("channel", 6)
+
+
 def test_a_cached_recording_that_cannot_be_placed_is_skipped(
     lib, tmp_path, monkeypatch
 ):
@@ -1008,6 +1075,31 @@ def _export(monkeypatch, root, library_dir, cache=None):
     return lambda guild, channel=None: VoloBot.session_file_for_export(
         bot, guild, channel
     )
+
+
+def test_a_malformed_library_trusts_no_group_tag_by_channel(tmp_path, monkeypatch):
+    """library.load never raises, so a library.yml that does not parse
+    loads as an empty library, not None. side-table's binding to channel
+    999 is then unknown: its recording in channel 5 is not handed to
+    whoever sits there while channel 6's table also recorded."""
+    broken = tmp_path / "broken-library"
+    broken.mkdir()
+    (broken / "library.yml").write_text("groups: [unclosed\n", encoding="utf-8")
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    _table_rec(
+        t, "2026-12-01_19-00-00", guild_id=222, channel_id=999, group="side-table"
+    )
+    side = _table_rec(
+        t, "2026-12-01_19-30-00", guild_id=222, channel_id=5, group="side-table"
+    )
+    other = _table_rec(t, "2026-12-01_20-00-00", guild_id=222, channel_id=6)
+    export = _export(monkeypatch, tmp_path, broken, {222: str(side)})
+    assert export(222, 5) is None
+    assert export(222, 6) == str(other)
+    # nor with no library.yml at all, which loads empty too
+    lib = library.load(tmp_path / "no-library")
+    assert sessions.caller_table(222, 5, t, lib) is None
 
 
 def test_where_no_group_is_bound_each_table_gets_its_own_channels_session(
