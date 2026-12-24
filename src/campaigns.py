@@ -103,9 +103,6 @@ class Campaign:
             return []
         return sessions.campaign_session_notes(self._model.transcripts_dir, self.id)
 
-    def sessions_before(self, day: str) -> list:
-        return [s for s in self.sessions if s.day and s.day < day]
-
     def choice(self) -> dict:
         """Row for a dashboard dropdown."""
         return {
@@ -236,9 +233,6 @@ class Model:
         found = [self.campaign(cid) for cid in self.lib.campaigns]
         return sorted(found, key=lambda c: c.name.lower())
 
-    def campaign_of(self, transcript_path) -> Optional[Campaign]:
-        return self.campaign(self.session_of(transcript_path).campaign_id)
-
     def campaign_header(self, campaign_id: str) -> str:
         """The CAMPAIGN (+ STYLE) lines for a notes-only question."""
         return sessions.campaign_header(self.lib, campaign_id)
@@ -259,8 +253,7 @@ class Model:
         header, the note folders, and (on demand) the earlier sessions."""
         path = Path(transcript_path)
         # One pass over the tags: Discord's /ask gets here before it has
-        # acknowledged the command (roborev #7126). Same result as
-        # ``sessions.ask_context``, which tests/test_campaigns.py holds it to.
+        # acknowledged the command (roborev #7126).
         session = self.session_of(path)
         meta = session.meta
         header, dirs = "", []

@@ -30,9 +30,14 @@ class FakeBotManager:
         self._status = {"status": "stopped", "pid": None}
         self.start_calls = 0
         self.stop_calls = 0
+        self.refuse = None  # a StartRefused message start() raises
 
     def start(self):
         self.start_calls += 1
+        if self.refuse:
+            from bot_manager import StartRefused
+
+            raise StartRefused(self.refuse)
         self._status = {"status": "ready", "pid": 12345, "checks": {}}
         return True
 
@@ -82,6 +87,23 @@ def test_post_stop_with_csrf_header_invokes_bot_stop(client, fake_bot):
     assert r.status_code == 200
     assert fake_bot.stop_calls == 1
     assert r.get_json()["status"] == "stopped"
+
+
+def test_post_start_refused_is_409_with_the_reason(client, fake_bot):
+    """discord-transcript-bot-c96: a bot started with `make start` that has
+    not written its health file yet reads "stopped"; Start says why it did
+    not launch a second one, and the page shows that reason."""
+    fake_bot.refuse = "A bot is already running or starting (pid 4321)."
+    r = client.post("/bot/start", headers={"X-Requested-With": "XMLHttpRequest"})
+    assert r.status_code == 409
+    assert r.get_json() == {
+        "status": "stopped",
+        "pid": None,
+        "error": "A bot is already running or starting (pid 4321).",
+    }
+    page = client.get("/").get_data(as_text=True)
+    assert 'id="bot-action-error"' in page
+    assert 'error.textContent = res.ok ? "" : (data.error || "");' in page
 
 
 def test_post_with_mismatched_origin_is_403(client, fake_bot):
@@ -1568,14 +1590,50 @@ def test_delete_refuses_a_file_written_seconds_ago(client, deletable):
     assert _delete(client, files[0].name, confirm=True).status_code == 409
 
 
-def test_delete_rejects_unknown_and_traversal(client, deletable):
-    assert _delete(client, "nope.txt", confirm=True).status_code == 404
-    assert (
-        client.post(
-            "/transcripts/..%2F.env/delete", json={"confirm": True}, headers=_XHR
-        ).status_code
-        == 404
-    )
+def test_delete_rejects_unknown_and_traversal(client, deletable, tmp_path):
+    """These reach the handler's own guard (_safe_path): its 404 is JSON,
+    where a routing 404 is an HTML page. "..%2F.env" never got past Flask's
+    routing, so it tested nothing here."""
+    tdir, _, _ = deletable
+    not_found = {"error": "transcript not found"}
+    outside = tmp_path / "secret.txt"
+    outside.write_text("keep me\n")
+    old = _time.time() - 3600  # not a file still being written
+    os.utime(outside, (old, old))
+    link = tdir / "2026-10-21_19-00-00.txt"
+    link.symlink_to(outside)
+    for name in ("nope.txt", "..", link.name):
+        r = _delete(client, name, confirm=True)
+        assert r.status_code == 404 and r.get_json() == not_found, name
+    assert outside.read_text() == "keep me\n"
+    assert link.is_symlink()  # refused, not unlinked
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/ask",
+        "/lore/ask",
+        "/library/campaigns",
+        "/transcripts/{name}/delete",
+        "/transcripts/{name}/tag",
+        "/roster/entry",
+        "/roster/entry/delete",
+    ],
+)
+def test_a_json_body_that_is_not_an_object_is_400(
+    client, deletable, roster_file, tmp_path, monkeypatch, url
+):
+    """Every JSON endpoint read the body with .get, so a list or a string
+    gave a 500."""
+    monkeypatch.setenv("LIBRARY_DIR", str(tmp_path / "library"))
+    _, _, files = deletable
+    url = url.format(name=files[0].name)
+    for body in (["confirm", True], "text", 5):
+        r = client.post(url, json=body, headers=_XHR)
+        assert r.status_code == 400, (url, body)
+        assert r.get_json() == {"error": "the request body must be a JSON object"}
+    assert files[0].exists() and not roster_file.exists()
 
 
 def test_delete_controls_render_with_an_inline_confirmation(client, deletable):

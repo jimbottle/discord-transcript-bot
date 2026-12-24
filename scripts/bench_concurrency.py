@@ -40,8 +40,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ["CAPTURE_SESSION_AUDIO"] = "0"  # never write a capture from a bench
 
-from unittest.mock import MagicMock  # noqa: E402
-
 from src.sinks.whisper_sink import WhisperSink  # noqa: E402
 
 
@@ -161,9 +159,7 @@ def main():
     cwd = os.getcwd()
     os.chdir(tempfile.mkdtemp(prefix="bench_concurrency_"))
     try:
-        sink = WhisperSink(
-            transcript_queue=MagicMock(), loop=MagicMock(), transcriber_type="local"
-        )
+        sink = WhisperSink(transcriber_type="local")
         backend = sink._backend
         print(
             f"{len(clips)} clips, {audio_s:.0f}s of speech, backend "

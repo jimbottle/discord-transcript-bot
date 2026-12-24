@@ -6,7 +6,7 @@ from datetime import datetime
 
 import pytest
 
-from src import library, sessions
+from src import campaigns, library, sessions
 
 LIB = """
 games:
@@ -276,9 +276,10 @@ def test_ask_context_returns_session_text_header_and_note_dirs(lib, tmp_path):
     t = tmp_path / "t"
     t.mkdir()
     a = _rec(t, "2026-10-20_19-38-38", "x\n", lib, guild_id=111)
-    text, header, dirs, files = sessions.ask_context(a, lib)
-    assert text == "x\n" and header.startswith("SESSION: Game: Cyberpunk RED")
-    assert [d.parent.name for d in dirs] == [
+    asked = campaigns.for_recording(a, lib).ask_context(a)
+    assert asked.transcript == "x\n"
+    assert asked.header.startswith("SESSION: Game: Cyberpunk RED")
+    assert [d.parent.name for d in asked.note_dirs] == [
         "cyberpunk-red",
         "noah-gm",
         "return-to-night-city",
@@ -315,7 +316,7 @@ def test_ask_context_gives_the_model_12_hour_times(lib, tmp_path):
         t, "2026-10-20_19-38-38", "[19:40:00] A (B) [1]: first\n", lib, guild_id=111
     )
     _rec(t, "2026-10-20_20-15-26", "[20:16:00] A (B) [1]: second\n", lib, guild_id=111)
-    text, *_ = sessions.ask_context(a, lib)
+    text = campaigns.for_recording(a, lib).ask_context(a).transcript
     assert "[7:40 PM] A (B): first" in text  # 12-hour, no Discord id
     assert "--- recording resumed at 8:15 PM ---" in text
     assert "19:40" not in text and "20:15" not in text

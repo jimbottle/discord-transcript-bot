@@ -25,6 +25,7 @@
         <button id="btn-bot-stop" type="button" class="secondary" {% if bot_status.stopping or bot_status.status not in ('ready', 'unhealthy', 'starting', 'initializing') %}disabled{% endif %}>Stop Bot</button>
         <span id="pid-label" class="search-meta">{% if bot_status.pid %}pid {{ bot_status.pid }}{% endif %}</span>
     </div>
+    <p id="bot-action-error" class="check-fail" style="display:none"></p>
     <p id="external-note" class="search-meta" style="{% if not bot_status.external %}display:none{% endif %}">
         Launched outside the dashboard (e.g. <code>make start</code>). Stop sends it Ctrl-C, so it finishes the transcriptions in flight before it exits; Start stays off while it runs.
     </p>
@@ -225,9 +226,13 @@ async function postBotAction(url, button) {
             method: "POST",
             headers: { "X-Requested-With": "XMLHttpRequest" },
         });
-        if (res.ok) {
-            renderStatus(await res.json());
-        }
+        const data = await res.json().catch(() => ({}));
+        // A refused Start (409) says why, e.g. a bot started with
+        // `make start` that has not written its health file yet.
+        const error = document.getElementById("bot-action-error");
+        error.textContent = res.ok ? "" : (data.error || "");
+        error.style.display = error.textContent ? "" : "none";
+        if (data.status) renderStatus(data);
     } catch (e) {
         console.error("Bot action error:", e);
     }

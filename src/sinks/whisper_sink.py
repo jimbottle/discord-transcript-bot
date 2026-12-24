@@ -1,4 +1,3 @@
-import asyncio
 import io
 import json
 import logging
@@ -263,9 +262,6 @@ class WhisperSink(Sink):
     transcription. Results are committed in submission order to the
     per-session ``transcripts/<ts>.txt`` and the JSON transcript log.
 
-    :param transcript_queue: asyncio queue the loop side may consume;
-        ``None`` is put on it at close.
-    :param loop: the bot's event loop.
     :param transcriber_type: ``"local"`` (the engine chosen by
         ``src.asr.selection``) or ``"openai"`` (the Whisper API).
     :param filters: Pycord ``Sink`` filters; the defaults when omitted.
@@ -280,8 +276,6 @@ class WhisperSink(Sink):
 
     def __init__(
         self,
-        transcript_queue: asyncio.Queue,
-        loop: asyncio.AbstractEventLoop,
         transcriber_type="local",
         *,
         filters=None,
@@ -289,8 +283,6 @@ class WhisperSink(Sink):
         data_length=50000,
         max_speakers=-1,
     ):
-        self.queue = transcript_queue
-        self.loop = loop
         self.filters = default_filters if filters is None else filters
         Filters.__init__(self, **self.filters)
         self.data_length = data_length
@@ -308,6 +300,9 @@ class WhisperSink(Sink):
         self.audio_data = {}
         self.running = True  # cleared to stop the voice thread
         self.speakers: List[Speaker] = []  # people with buffered audio
+        # Users whose audio was dropped because max_speakers were already
+        # buffered; each is logged once (discord-transcript-bot-kt4).
+        self._capped_users = set()
         self.voice_queue = Queue()  # (user_id, pcm, arrival time) from write()
         self.executor = ThreadPoolExecutor(max_workers=transcribe_workers())
         self.player_map = {} if player_map is None else player_map
@@ -346,6 +341,12 @@ class WhisperSink(Sink):
         # return while _on_transcribed is still writing (roborev #6410).
         self._inflight = 0
         self._inflight_cv = threading.Condition()
+        # When the pipeline last went from idle (nothing in flight) to busy.
+        # The stall watchdog measures a wait from here or from the last
+        # result, whichever is later: a hung decode keeps the voice queue
+        # empty, so queue depth alone never shows it
+        # (discord-transcript-bot-aw7).
+        self.busy_since = None
 
         # Per-session transcript file. Path is fixed at construction so all
         # utterances from this sink land in the same file, but the handle is
@@ -398,7 +399,7 @@ class WhisperSink(Sink):
         here lets the bake-off measure like-for-like.
         """
         backend = getattr(self, "_backend", None)
-        return {
+        info = {
             "session": session_time,
             "transcriber_type": self.transcriber_type,
             "backend": getattr(backend, "name", None),
@@ -406,11 +407,17 @@ class WhisperSink(Sink):
             "language": WHISPER_LANGUAGE,
             "initial_prompt": self.initial_prompt,
             "roster_names_in_prompt": list(self._prompt_names),
-            "beam_size": WHISPER_BEAM_SIZE,
-            "best_of": WHISPER_BEST_OF,
             "no_speech_threshold": 0.6,
-            "vad_parameters": dict(min_silence_duration_ms=150, threshold=0.8),
         }
+        if info["backend"] == "mlx-whisper":
+            # One greedy pass at temperature 0; MLX ignores beam_size,
+            # best_of and the VAD settings (src/asr/mlx_backend.py).
+            info["temperature"] = 0.0
+        else:
+            info["beam_size"] = WHISPER_BEAM_SIZE
+            info["best_of"] = WHISPER_BEST_OF
+            info["vad_parameters"] = dict(min_silence_duration_ms=150, threshold=0.8)
+        return info
 
     def start_voice_thread(self, on_exception=None):
         """Start the voice thread. ``on_exception(exc)`` is called, on that
@@ -833,7 +840,14 @@ class WhisperSink(Sink):
             speaker = next((s for s in self.speakers if s.user == user_id), None)
             if speaker is not None:
                 speaker.add_chunk(pcm, arrived)
-            elif self.max_speakers < 0 or len(self.speakers) <= self.max_speakers:
+            elif self.max_speakers >= 0 and len(self.speakers) >= self.max_speakers:
+                if user_id not in self._capped_users:
+                    self._capped_users.add(user_id)
+                    logger.warning(
+                        f"Dropping audio from user {user_id}: {self.max_speakers} "
+                        "people are already being buffered (max_speakers)."
+                    )
+            else:
                 names = self.player_map.get(user_id, {})
                 self.speakers.append(
                     Speaker(
@@ -847,10 +861,17 @@ class WhisperSink(Sink):
 
     def _submit_speaker(self, speaker):
         """Hand one speaker's buffer to the executor (detached) and remove it
-        from the active list. Only the insert_voice thread calls this."""
+        from the active list. Only the insert_voice thread calls this.
+
+        A lone chunk (one 20 ms packet, a click or a breath) is too short to
+        transcribe and is dropped. Left in the list, it stayed there: that
+        user's next words were appended to it, stamped with its old time,
+        force-submitted at once as over MAX_SEGMENT_S, and split from the
+        rest of the utterance; it also held a max_speakers place
+        (discord-transcript-bot-kt4)."""
+        self.speakers.remove(speaker)
         if speaker.chunk_count <= 1:
             return
-        self.speakers.remove(speaker)
         seq = self._submit_seq
         self._submit_seq += 1
         # Tag the segment with its submission order before it goes to the
@@ -860,6 +881,8 @@ class WhisperSink(Sink):
         # Counted before submit so teardown can never observe "nothing in
         # flight" between the submit and the callback registration.
         with self._inflight_cv:
+            if self._inflight == 0:
+                self.busy_since = time.time()
             self._inflight += 1
         try:
             future = self.executor.submit(self.transcribe, speaker)
@@ -880,6 +903,18 @@ class WhisperSink(Sink):
         with self._inflight_cv:
             self._inflight -= 1
             self._inflight_cv.notify_all()
+
+    def pending_work(self):
+        """``(count, waiting_since)`` for the stall watchdog: how many
+        transcriptions are submitted and not yet committed, and since when
+        the oldest of them has gone without any result, i.e. the later of
+        the last result and the moment the pipeline went busy. ``(0, None)``
+        when nothing is in flight. Read-only."""
+        with self._inflight_cv:
+            if self._inflight <= 0:
+                return 0, None
+            since = max(self.last_result_at, self.busy_since or 0.0)
+            return self._inflight, since
 
     def _on_transcribed(self, seq, speaker, future):
         """Done-callback for a detached transcription future. Runs on an
@@ -1047,12 +1082,10 @@ class WhisperSink(Sink):
         self.voice_queue.put_nowait((user_id, pcm, time.time()))
 
     def close(self):
-        """Finalize the sink: tell the loop side we are done (``None`` on
-        the queue), release Pycord's buffers, close the capture and the
-        session file, and shut the worker pool down. Never raises."""
+        """Finalize the sink: release Pycord's buffers, close the capture
+        and the session file, and shut the worker pool down. Never raises."""
         logger.debug(f"Closing the sink for guild {self._guild_id()}.")
         self.running = False
-        self.queue.put_nowait(None)
         super().cleanup()
         if self.capture is not None:
             self.capture.close()
