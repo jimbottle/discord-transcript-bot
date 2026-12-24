@@ -30,6 +30,11 @@ EXTERNAL_STOP_WAIT_S = 10
 EXTERNAL_STOP_POLL_S = 0.25
 
 
+class StartRefused(Exception):
+    """start() did not launch a bot; the message says why, for the
+    dashboard to show."""
+
+
 class BotManager:
     def __init__(self):
         self._process = None
@@ -43,6 +48,9 @@ class BotManager:
         self._stopping_pid = None
         self._own_stopping = False
         self._stop_lock = threading.Lock()
+        # Makes start()'s checks and the spawn one step, so two Start
+        # requests at once cannot both launch a bot.
+        self._start_lock = threading.Lock()
 
     def _close_stderr_fh(self):
         if self._stderr_fh is not None:
@@ -145,14 +153,23 @@ class BotManager:
         if isinstance(recorded, int) and not isinstance(recorded, bool):
             return recorded if self._is_bot(recorded) else None
         try:
-            out = subprocess.run(
-                ["pgrep", "-f", "main.py"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
+            return self._scan_for_bot()
         except (OSError, subprocess.SubprocessError):
             return None
+
+    def _scan_for_bot(self):
+        """PID of a live process running this project's main.py, or None.
+        Raises OSError or SubprocessError when pgrep cannot run or reports
+        an error (exit 1 only means no match), so start() can tell "no
+        bot" from "could not look"."""
+        out = subprocess.run(
+            ["pgrep", "-f", "main.py"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if out.returncode not in (0, 1):
+            raise subprocess.SubprocessError(f"pgrep exited {out.returncode}")
         for tok in out.stdout.split():
             try:
                 pid = int(tok)
@@ -241,9 +258,17 @@ class BotManager:
         return None
 
     def start(self):
-        if self.running:
-            return False
-        self._stopping_pid = None
+        """Launch the bot. Raises StartRefused when a bot is already
+        running, starting or stopping, or when that cannot be checked:
+        main.py has no single-instance lock, so a second bot would log in
+        on the same token (discord-transcript-bot-c96)."""
+        with self._start_lock:
+            if self.running:
+                raise StartRefused("The bot is already running.")
+            self._refuse_if_another_bot()
+            return self._spawn()
+
+    def _spawn(self):
         # Close any leftover stderr handle from a prior run
         self._close_stderr_fh()
         # Clear stale health file from any previous run
@@ -258,6 +283,34 @@ class BotManager:
             stderr=self._stderr_fh,
         )
         return True
+
+    def _refuse_if_another_bot(self):
+        """Raise StartRefused if a bot this dashboard did not start is
+        running. Asked of the processes, not of the health file: a bot
+        started with `make start` writes that file only once its checks
+        run, after the model imports and the Discord login, so status()
+        reads "stopped" while it starts. A bot that Stop signalled counts
+        until it has exited, and a failed process scan refuses."""
+        stopping = self._stopping_pid
+        if stopping is not None:
+            if not self._exited(stopping):
+                raise StartRefused(
+                    f"The bot (pid {stopping}) is still stopping. "
+                    "Start it again once it has exited."
+                )
+            self._stopping_pid = None
+        try:
+            pid = self._scan_for_bot()
+        except (OSError, subprocess.SubprocessError) as e:
+            raise StartRefused(
+                f"Could not check whether a bot is already running ({e}), "
+                "so none was started."
+            ) from e
+        if pid is not None:
+            raise StartRefused(
+                f"A bot is already running or starting (pid {pid}), launched "
+                "outside the dashboard (e.g. make start). Stop it first."
+            )
 
     @staticmethod
     def _clear_state_files():
