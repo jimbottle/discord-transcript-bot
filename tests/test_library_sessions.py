@@ -970,6 +970,55 @@ def test_tables_without_a_group_are_told_apart_by_channel(tmp_path):
     assert sessions.caller_table(111, 7, tmp_path) is None
 
 
+def test_in_an_unbound_server_a_group_tagged_table_is_found_by_its_channel(
+    lib, tmp_path
+):
+    """Server 222 binds no group. Table 1 picked a noah-gm campaign on the
+    Live page in voice channel 5; table 2 records untagged in channel 6
+    (roborev #9158). Each gets its own channel's session, and from a text
+    channel which table is meant cannot be told."""
+    b = _table_rec(
+        tmp_path, "2026-12-01_19-30-00", guild_id=222, channel_id=5, group="noah-gm"
+    )
+    c = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=222, channel_id=6)
+    mine = sessions.caller_table(222, 5, tmp_path, lib)
+    assert mine == ("group", "noah-gm")
+    assert sessions.latest_for_guild(222, tmp_path, mine, lib) == b
+    theirs = sessions.caller_table(222, 6, tmp_path, lib)
+    assert sessions.latest_for_guild(222, tmp_path, theirs, lib) == c
+    assert sessions.caller_table(222, 7, tmp_path, lib) is None
+    # with no readable library the tags still tell the tables apart
+    assert sessions.caller_table(222, 5, tmp_path) == ("group", "noah-gm")
+    assert sessions.caller_table(222, 7, tmp_path) is None
+
+
+def test_a_group_bound_to_its_own_channels_is_never_reached_from_another(lib, tmp_path):
+    """side-table is bound to channel 999. Its recordings made in channel 5
+    of server 222, which binds nothing, are not the session of whoever sits
+    in channel 5 or types in a text channel there, and they are not left
+    out of the count: channel 6's table is no longer the server's only one
+    (roborev #9158)."""
+    _table_rec(
+        tmp_path, "2026-12-01_19-00-00", guild_id=222, channel_id=5, group="side-table"
+    )
+    c = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=222, channel_id=6)
+    assert sessions.caller_table(222, 5, tmp_path, lib) is None
+    assert sessions.caller_table(222, 7, tmp_path, lib) is None
+    own = sessions.caller_table(222, 6, tmp_path, lib)
+    assert sessions.latest_for_guild(222, tmp_path, own, lib) == c
+    # its only table, but bound to channels it is not in: still nothing
+    assert sessions.caller_table(333, 7, tmp_path, lib) is None
+    _table_rec(
+        tmp_path, "2026-12-01_21-00-00", guild_id=333, channel_id=5, group="side-table"
+    )
+    assert sessions.caller_table(333, 7, tmp_path, lib) is None
+    # a group bound to the whole server elsewhere is an ordinary table here
+    _table_rec(
+        tmp_path, "2026-12-01_21-30-00", guild_id=444, channel_id=5, group="noah-gm"
+    )
+    assert sessions.caller_table(444, 7, tmp_path, lib) == ("group", "noah-gm")
+
+
 def test_a_cached_recording_that_cannot_be_placed_is_skipped(
     lib, tmp_path, monkeypatch
 ):
