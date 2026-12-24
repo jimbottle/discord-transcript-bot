@@ -30,13 +30,12 @@ Transcription runs on your own machine with Whisper (MLX-Whisper on Apple Silico
 
 ### Installation
 
-1. **Get the code and a virtual environment.** The Makefile targets expect the venv at `./venv`.
+1. **Get the code and a virtual environment.** You need [uv](https://docs.astral.sh/uv/). `make venv` creates `./venv` on Python 3.10 with exactly the packages in `uv.lock`, the ones CI tests; run it again after a pull that changes `uv.lock`.
 
    ```bash
    git clone https://github.com/jimbottle/discord-transcript-bot.git
    cd discord-transcript-bot
-   python -m venv venv && source venv/bin/activate
-   pip install -r requirements.txt
+   make venv
    ```
 
 2. **Warm the model.** Whisper weights are downloaded on first use (about 3 GB); do it now rather than when the first person speaks.
