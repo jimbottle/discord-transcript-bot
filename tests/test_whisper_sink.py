@@ -615,6 +615,20 @@ def test_a_segment_after_the_loop_does_not_cost_the_words_before_it(
         ]
     )
     assert sink.transcribe_audio(_wav_bytesio(0.5)) == " I cast then we"
+    # a segment that is all repetition does not close the join early: the
+    # words before the loop that ends the window are kept (roborev #9185)
+    sink._backend = _fake_backend(
+        [
+            NormalizedSegment(text=" No, no, no, no.", **window),
+            NormalizedSegment(
+                text=" Wait, I swing at the goblin goblin goblin goblin", **window
+            ),
+        ]
+    )
+    assert (
+        sink.transcribe_audio(_wav_bytesio(0.5))
+        == " No, no, no, no. Wait, I swing at the"
+    )
     # a loop split over two segments still keeps the words ahead of it
     sink._backend = _fake_backend(
         [

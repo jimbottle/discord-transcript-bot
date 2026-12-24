@@ -251,14 +251,17 @@ def _joined(segments) -> NormalizedSegment:
     )
 
 
-def _loop_start(text: str):
-    """Where (in words) a repetition loop that runs to the end of ``text``
-    begins, or None. The last repeat may be cut short, as Whisper stops at
-    its token limit mid-word."""
-    keys = [_loop_word(w) for w in text.split()]
+def text_before_loop(text: str) -> str:
+    """The words said before a repetition loop that runs to the end of
+    ``text``, or ``""`` when there is no such loop or fewer than
+    ``LOOP_MIN_KEPT_WORDS`` words come before it (discord-transcript-bot-2jb).
+    The last repeat may be cut short, as Whisper stops at its token limit
+    mid-word."""
+    words = text.split()
+    keys = [_loop_word(w) for w in words]
     # Where the loop begins is the EARLIEST start whose rest is all repeats:
     # any later start inside a loop also looks like one (roborev #8897).
-    for start in range(len(keys)):
+    for start in range(len(words)):
         rest = keys[start:]
         for size in range(1, LOOP_MAX_UNIT_WORDS + 1):
             if len(rest) < size * LOOP_MIN_REPEATS:
@@ -270,18 +273,10 @@ def _loop_start(text: str):
             if all(k == unit[i % size] for i, k in enumerate(body)) and unit[
                 len(body) % size
             ].startswith(last):
-                return start
-    return None
-
-
-def text_before_loop(text: str) -> str:
-    """The words said before a repetition loop that runs to the end of
-    ``text``, or ``""`` when there is no such loop or fewer than
-    ``LOOP_MIN_KEPT_WORDS`` words come before it (discord-transcript-bot-2jb)."""
-    start = _loop_start(text)
-    if start is None or start < LOOP_MIN_KEPT_WORDS:
-        return ""
-    return " ".join(text.split()[:start])
+                if start < LOOP_MIN_KEPT_WORDS:
+                    return ""
+                return " ".join(words[:start])
+    return ""
 
 
 # Shorter clips than this are not worth a decode and never carry a word.
@@ -703,10 +698,12 @@ class WhisperSink(Sink):
         loop's compression ratio, no loop to cut, and was dropped with it
         (discord-transcript-bot-x5i). Otherwise each segment is judged on
         its own, as before. A join closes as soon as its text ends in a
-        loop and what follows is judged on its own, so joining only ever
-        adds the words before a loop: a whole-window join with a segment
-        after the loop had no loop at its end and dropped everything
-        (roborev #9121)."""
+        loop with words before it to keep, and what follows is judged on its
+        own, so joining only ever adds the words before a loop: a
+        whole-window join with a segment after the loop had no loop at its
+        end and dropped everything (roborev #9121), and closing at a segment
+        that is all repetition dropped the words a later loop would have
+        kept (roborev #9185)."""
         out = []
         for group in _same_window_runs(segments):
             cr = getattr(group[0], "compression_ratio", 1.0) or 1.0
@@ -715,7 +712,7 @@ class WhisperSink(Sink):
                 for seg in group:
                     chunk.append(seg)
                     joined = _joined(chunk)
-                    if _loop_start(joined.text) is not None:
+                    if text_before_loop(joined.text.strip()):
                         out.append(self._segment_text(joined))
                         chunk = []
                 out.extend(self._segment_text(g) for g in chunk)
