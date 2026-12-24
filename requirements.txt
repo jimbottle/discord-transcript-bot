@@ -1,3 +1,10 @@
+# uv.lock is what the bot runs, and what CI tests: `make venv` syncs ./venv
+# from it and the Docker image installs from it (discord-transcript-bot-owi).
+# This file is only a fallback for a plain pip install: it lists the same
+# packages as pyproject.toml but pins only Pycord, so pip picks the newest of
+# the rest, which CI has not tested. To change a package, edit pyproject.toml,
+# run `uv lock`, and keep this list in step (tests/test_runtime_env.py).
+
 # Discord client with voice receive (DAVE). Pinned to a commit of PR #3159's
 # branch, fix/voice-rec-2: the one every live session has run on. The branch
 # was deleted when the PR merged (2026-12-07), so it must be a SHA, never the
@@ -38,7 +45,6 @@ reportlab
 # Web dashboard
 flask
 
-# Development: formatter, linter, tests
-black
-pylint
+# Development: tests (`make test`). Lint and format with `uv run ruff`.
 pytest
+httpx

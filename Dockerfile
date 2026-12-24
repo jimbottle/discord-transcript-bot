@@ -5,8 +5,11 @@
 # container. See README "Docker".
 FROM python:3.10-slim-bookworm
 
-# ffmpeg + libopus for voice, git for the pinned Pycord branch, procps/lsof
-# for the dashboard's "is a bot already running" check.
+# uv installs uv.lock's packages below. Pinned, like the base image.
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /usr/local/bin/uv
+
+# ffmpeg + libopus for voice, git for the Pycord commit uv.lock pins,
+# procps/lsof for the dashboard's "is a bot already running" check.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg libopus0 git procps lsof \
     && rm -rf /var/lib/apt/lists/*
@@ -15,8 +18,18 @@ RUN apt-get update \
 RUN mkdir -p /models && chmod 1777 /models
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# The packages CI tests: uv.lock exactly, without the dev group
+# (discord-transcript-bot-owi). Only the two files uv reads are copied first,
+# so a code change reuses this layer. The image's own Python, never one uv
+# downloads (.python-version says 3.12; the bot runs the requires-python
+# floor). torch comes from the CPU index pyproject.toml names, so no CUDA.
+COPY pyproject.toml uv.lock ./
+RUN UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never \
+    uv sync --frozen --no-dev --no-install-project --no-cache \
+        --python /usr/local/bin/python3
+# `python` (the CMD, compose's `python main.py`, and the bot the dashboard
+# starts with sys.executable) is the synced environment's.
+ENV PATH="/opt/venv/bin:$PATH"
 
 COPY . .
 

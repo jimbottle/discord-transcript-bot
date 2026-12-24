@@ -9,12 +9,13 @@ Discord bot that transcribes voice channel audio to text in real-time using Fast
 ## Commands
 
 ```bash
-make start          # Run the bot (python main.py)
+make venv           # Sync ./venv from uv.lock on Python 3.10 (setup, and after a pull that changed the lock)
+make start          # Run the bot (./venv/bin/python main.py)
 make web            # Run the web dashboard (Flask on http://127.0.0.1:5001; under `op run` too)
-python main.py -v   # Run with verbose/debug logging
+./venv/bin/python main.py -v   # Run with verbose/debug logging
 ```
 
-Setup: `uv sync` (Python from `.python-version`, packages from `uv.lock`); the Makefile targets still expect `./venv`, so `uv venv venv && uv pip install -r requirements.txt` keeps them working.
+Setup: `make venv`, which syncs `./venv` to `uv.lock` exactly (dev group included) on Python 3.10, the `requires-python` floor (`.python-version`'s 3.12 is only `uv run`'s default). The Docker image installs the same lock without the dev group, so the bot runs what CI tests (discord-transcript-bot-owi). The run targets use `./venv/bin/python` and create `./venv` only when it is missing; they never re-sync it, so after a pull that changes `uv.lock` run `make venv` (`make preflight` fails until you do). `requirements.txt` is a pip fallback that pins only Pycord. Agents use `uv run pytest`, which keeps its own `.venv`.
 
 ## Architecture
 
@@ -44,7 +45,7 @@ Setup: `uv sync` (Python from `.python-version`, packages from `uv.lock`); the M
 - **faster_whisper** — local transcription model (large-v3), loaded as module-level singleton in `whisper_sink.py`
 - **openai** (SDK) — the local `/ask` backend talks to Ollama or any OpenAI-compatible server through it (`src/llm/local.py`), and it is the optional cloud transcription method
 - **anthropic** (SDK) — the Anthropic `/ask` backend (`src/llm/claude.py`)
-- **torch** — CPU-only by default (see requirements.txt for CUDA option)
+- **torch** — CPU-only by default (the CPU index in pyproject.toml; its comment says how to switch to CUDA)
 - **ffmpeg** and **libopus** — required system dependencies for voice
 
 ## Environment Variables
@@ -172,7 +173,7 @@ Not secrets, so not in the table: `ASK_PROVIDER`, `LOCAL_LLM_URL`, `LOCAL_LLM_MO
 
 ## Known Constraints
 
-- **DAVE voice receive (rechecked 2026-12-14):** Discord enforces E2EE on voice; this project depends on Pycord PR #3159 for voice-**receive** DAVE support. #3159 **merged into master on 2026-12-07** (milestone 2.9.0rc1) and its branch `fix/voice-rec-2` was deleted, so a pin by branch name no longer installs. `requirements.txt`, `pyproject.toml` and `uv.lock` pin commit `a61fdc9` of that branch, the one every live session has run on; it stays fetchable by SHA through the PR's ref. Never pin a branch name again, and do NOT switch to stable `py-cord` 2.8.x (send-only DAVE; it would re-break `/scribe`). Moving to 2.9.0 (or master) needs a live `/scribe` check first and keeps `pycord_patches.py`: merged master still sends the keep-alive with `sendto` on the connected socket (fails on macOS) and retries with no delay. See `DAVE_MIGRATION.md`.
+- **DAVE voice receive (rechecked 2026-12-14):** Discord enforces E2EE on voice; this project depends on Pycord PR #3159 for voice-**receive** DAVE support. #3159 **merged into master on 2026-12-07** (milestone 2.9.0rc1) and its branch `fix/voice-rec-2` was deleted, so a pin by branch name no longer installs. `requirements.txt`, `pyproject.toml` and `uv.lock` pin commit `a61fdc9` of that branch, the one every live session has run on; it stays fetchable by SHA through the PR's ref. Running the bot from `uv.lock` (discord-transcript-bot-owi) changes nothing here: the lock pins the same commit. Never pin a branch name again, and do NOT switch to stable `py-cord` 2.8.x (send-only DAVE; it would re-break `/scribe`). Moving to 2.9.0 (or master) needs a live `/scribe` check first and keeps `pycord_patches.py`: merged master still sends the keep-alive with `sendto` on the connected socket (fails on macOS) and retries with no delay. See `DAVE_MIGRATION.md`.
 - **100%-core spin while recording (discord-transcript-bot-309), root cause found 2026-12-17:** Pycord's voice gateway `sock_connect`s the UDP voice socket, and `UDPKeepAlive.run` then sends with `sendto(packet, (ip, port))`. macOS refuses `sendto` with an address on a connected UDP socket (`[Errno 56] Socket is already connected`, EISCONN) every time; Linux accepts it. Upstream retries a failed send with **no delay**, so on a Mac the keep-alive never sent a packet and the loop pinned a core (seen 2026-08-11; the 2026-11-10 log shows EISCONN every second for three hours). Pycord master still has both. `src/bot/pycord_patches.py` replaces `UDPKeepAlive.run`: it sends with `send()` on the connected socket, backs off 1 s after any failed send, logs the failure at WARNING, and refuses to patch if the upstream method changes shape (`tests/test_pycord_patches.py` sends real UDP packets and, on macOS, pins the EISCONN behaviour). Measured live 2026-12-17 under the backoff alone: CPU 1–2% while connected and recording a quiet or muted room. If `cpu_pct` in `.logs/bot_state.json` ever sits near 100 while `queue_depth` is 0, run `kill -USR1 <pid>`; `src/utils/thread_dump.py` writes a ranked stack dump to `.logs/thread_dump-*.txt` that names the thread. The bot's own log is kept in `.logs/bot.log` (rotated, 5 × 5 MB, transcript lines excluded; `src/utils/bot_log.py`); after a session, `grep -E 'Process CPU at|keep-alive send failed' .logs/bot.log*` should find nothing. Upstream report draft: `docs/upstream/pycord-udp-keepalive-spin.md`.
 
 

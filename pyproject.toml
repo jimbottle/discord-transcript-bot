@@ -6,8 +6,9 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-# Runtime dependencies mirror requirements.txt, which the Dockerfile still
-# installs from; keep the two in step until the image moves to uv.
+# uv.lock pins these for every runtime: `make venv` (the bot's ./venv), the
+# Dockerfile and CI all install from it (discord-transcript-bot-owi).
+# requirements.txt lists the same names as a pip fallback; keep it in step.
 dependencies = [
     "py-cord[voice] @ git+https://github.com/Pycord-Development/pycord@a61fdc9bb986df4143a7819693ac56936bb968ef",
     "python-dotenv",
@@ -34,7 +35,8 @@ dev = [
 ]
 
 # torch from the CPU index (requirements.txt's --extra-index-url); explicit so no
-# other package resolves from it.
+# other package resolves from it. For CUDA, point it at another index (e.g.
+# https://download.pytorch.org/whl/cu121) and run `uv lock`.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
