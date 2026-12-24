@@ -1077,6 +1077,31 @@ def _export(monkeypatch, root, library_dir, cache=None):
     )
 
 
+def test_a_malformed_library_trusts_no_group_tag_by_channel(tmp_path, monkeypatch):
+    """library.load never raises, so a library.yml that does not parse
+    loads as an empty library, not None. side-table's binding to channel
+    999 is then unknown: its recording in channel 5 is not handed to
+    whoever sits there while channel 6's table also recorded."""
+    broken = tmp_path / "broken-library"
+    broken.mkdir()
+    (broken / "library.yml").write_text("groups: [unclosed\n", encoding="utf-8")
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    _table_rec(
+        t, "2026-12-01_19-00-00", guild_id=222, channel_id=999, group="side-table"
+    )
+    side = _table_rec(
+        t, "2026-12-01_19-30-00", guild_id=222, channel_id=5, group="side-table"
+    )
+    other = _table_rec(t, "2026-12-01_20-00-00", guild_id=222, channel_id=6)
+    export = _export(monkeypatch, tmp_path, broken, {222: str(side)})
+    assert export(222, 5) is None
+    assert export(222, 6) == str(other)
+    # nor with no library.yml at all, which loads empty too
+    lib = library.load(tmp_path / "no-library")
+    assert sessions.caller_table(222, 5, t, lib) is None
+
+
 def test_where_no_group_is_bound_each_table_gets_its_own_channels_session(
     lib, tmp_path, monkeypatch
 ):

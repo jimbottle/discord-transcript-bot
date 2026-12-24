@@ -476,15 +476,16 @@ def caller_table(guild_id, channel_id, transcripts_dir, lib=None):
     means, or None when that cannot be told (discord-transcript-bot-5p3):
     the group bound to that channel, else the one bound to the whole server;
     else, when a table recorded in that channel, the table of the newest
-    recording made there, whatever group its tag names (roborev #9158);
+    recording made there, whatever group of the library its tag names
+    (roborev #9158);
     else the server's only table. A group bound to its own channels is
     reached only from them: met anywhere else it is counted, so it is
     never mistaken for the server having one table, and never returned
     (one table never gets another's session). With two, which one the
     caller means cannot be told, so it fails closed; a recording that
-    cannot be placed counts as a table of its own. ``lib`` None
-    (unreadable): tables are told apart by their tags alone, and a voice
-    channel gives only the table keyed by it."""
+    cannot be placed counts as a table of its own. A voice channel gives a
+    group's table only when the library knows that group; ``lib`` None
+    (unreadable): tables are told apart by their tags alone."""
     if guild_id is None:
         return None
     if lib is not None:
@@ -496,6 +497,7 @@ def caller_table(guild_id, channel_id, transcripts_dir, lib=None):
         if lib
         else set()
     )
+    known = set(lib.groups) if lib else set()
     recordings = _guild_recordings(guild_id, transcripts_dir)
     channel = _int_or_none(channel_id)
     here = [m for m in recordings if channel and _int_or_none(m.channel_id) == channel]
@@ -503,9 +505,12 @@ def caller_table(guild_id, channel_id, transcripts_dir, lib=None):
         table = table_of(here[-1], lib)
         if table in private:
             return None
-        # With no library a group's tag cannot be checked against its
-        # binding, so only the channel's own table is taken from it.
-        if lib is not None or table == ("channel", channel):
+        # A group's tag is taken from the channel only when the library
+        # knows the group: unread, empty or dropping it, its binding
+        # cannot be checked (library.load never raises).
+        if table == ("channel", channel) or (
+            table is not None and table[0] == "group" and table[1] in known
+        ):
             return table
     # One that cannot be placed counts as another table (None).
     tables = {table_of(m, lib) for m in recordings}
