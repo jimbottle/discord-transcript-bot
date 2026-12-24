@@ -457,3 +457,22 @@ def test_parse_keeps_the_rewards_with_their_own_parts():
     assert summary.endswith("Rewards: everyone: 180 IP")
     assert text.startswith("At 9:00 PM") and text.endswith("everyone got 180 IP")
     assert "REWARDS AND CHARACTER CHANGES:" in text
+
+
+@pytest.mark.parametrize("rule", ["---", "***", "___", "- - -", "==="])
+def test_parse_drops_a_rule_between_the_sections(rule):
+    """A rule left at the end of the summary hid the Rewards line from
+    split_rewards (discord-transcript-bot-buh)."""
+    answer = (
+        f"TOPICS: the convoy\n\n{rule}\n\nSUMMARY:\nThey hit the convoy.\n"
+        f"Rewards: everyone: 180 IP\n\n{rule}\n\nRECAP:\n{rule}\n"
+        f"At 9:00 PM they hit the convoy.\n{rule}"
+    )
+    _, summary, text = recaps.parse(answer)
+    assert summary == "They hit the convoy.\nRewards: everyone: 180 IP"
+    assert text == "At 9:00 PM they hit the convoy."
+
+
+def test_parse_keeps_a_rule_inside_a_section():
+    _, summary, _ = recaps.parse("SUMMARY:\nPart one.\n---\nPart two.\nRECAP:\nx")
+    assert summary == "Part one.\n---\nPart two."
