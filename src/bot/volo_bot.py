@@ -114,9 +114,18 @@ def _table_scope(channel_id) -> "sessions.TableScope":
         return sessions.TableScope(single_table=True)
     group = lib.channel_group(channel_id)
     if group is not None:
-        return sessions.TableScope(group=group)
-    bound = frozenset(g.id for g in lib.groups.values() if g.discord_channels)
-    return sessions.TableScope(exclude=bound, single_table=not lib.groups)
+        return sessions.TableScope(
+            group=group,
+            group_channels=frozenset(
+                int(c) for c in lib.groups[group].discord_channels
+            ),
+        )
+    bound = [g for g in lib.groups.values() if g.discord_channels]
+    return sessions.TableScope(
+        exclude=frozenset(g.id for g in bound),
+        exclude_channels=frozenset(int(c) for g in bound for c in g.discord_channels),
+        single_table=not lib.groups,
+    )
 
 
 def _drain_and_close(sink, guild_id: int):
@@ -789,10 +798,14 @@ class VoloBot(discord.Bot):
         count, and with no library to tell tables apart the server counts
         only when its recordings show one table (``_table_scope``)."""
         scope = _table_scope(channel_id)
+        transcripts = os.path.join(os.getcwd(), "transcripts")
+        if scope.single_table and len(sessions.guild_tables(guild_id, transcripts)) > 1:
+            return None  # several tables, no library to tell them apart
         path = self.guild_last_session_file.get(guild_id)
-        if path:
+        if path and scope.restricted:
             meta = sessions.read_meta(path)
-            if meta is not None and not scope.single_table and not scope.admits(meta):
+            # A recording whose tag cannot be read cannot be placed: skip it.
+            if meta is None or (not scope.single_table and not scope.admits(meta)):
                 path = None
         if path:
             if os.path.exists(path):
@@ -806,9 +819,7 @@ class VoloBot(discord.Bot):
             # recording was deleted: fall back to disk.
             if sessions.meta_path(path).exists():
                 return path
-        found = sessions.latest_for_guild(
-            guild_id, os.path.join(os.getcwd(), "transcripts"), scope=scope
-        )
+        found = sessions.latest_for_guild(guild_id, transcripts, scope=scope)
         return str(found) if found else None
 
     async def update_player_map(self, ctx: discord.context.ApplicationContext) -> int:

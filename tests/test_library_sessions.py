@@ -953,3 +953,49 @@ def test_with_no_readable_library_several_tables_fail_closed(tmp_path, monkeypat
     _table_rec(t, "2026-12-01_20-00-00", guild_id=111, group="noah-gm")
     bot = SimpleNamespace(guild_last_session_file={})
     assert VoloBot.session_file_for_export(bot, 111, 999) is None
+
+
+def test_a_group_less_recording_in_a_bound_channel_is_that_tables(tmp_path):
+    """A recording made in side-table's channel before the group was set
+    up carries no group, but it is still that table's."""
+    a = _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
+    b = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, channel_id=999)
+    other = sessions.TableScope(
+        exclude=frozenset({"side-table"}), exclude_channels=frozenset({999})
+    )
+    own = sessions.TableScope(group="side-table", group_channels=frozenset({999}))
+    assert sessions.latest_for_guild(111, tmp_path, other) == a
+    assert sessions.latest_for_guild(111, tmp_path, own) == b
+
+
+def test_tables_without_a_group_are_told_apart_by_channel(tmp_path):
+    _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, channel_id=5)
+    _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, channel_id=6)
+    assert len(sessions.guild_tables(111, tmp_path)) == 2
+    scope = sessions.TableScope(single_table=True)
+    assert sessions.latest_for_guild(111, tmp_path, scope) is None
+
+
+def test_a_cached_recording_that_cannot_be_placed_is_skipped(
+    lib, tmp_path, monkeypatch
+):
+    """This process's last recording, its tag unreadable: in a scoped
+    lookup it is not trusted, and with no library a two-table server is
+    refused even when that recording is cached."""
+    from types import SimpleNamespace
+
+    from src.bot.volo_bot import VoloBot
+
+    monkeypatch.setenv("LIBRARY_DIR", str(lib.root))
+    monkeypatch.chdir(tmp_path)
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    side = _table_rec(t, "2026-12-01_19-00-00", guild_id=111, group="side-table")
+    lost = t / "2026-12-01_21-00-00.txt"
+    lost.write_text("[21:00:00] A (B) [1]: hi\n", encoding="utf-8")  # no tag
+    bot = SimpleNamespace(guild_last_session_file={111: str(lost)})
+    assert VoloBot.session_file_for_export(bot, 111, 999) == str(side)
+    monkeypatch.setenv("LIBRARY_DIR", str(tmp_path / "no-library"))
+    _table_rec(t, "2026-12-01_20-00-00", guild_id=111, group="noah-gm")
+    bot = SimpleNamespace(guild_last_session_file={111: str(side)})
+    assert VoloBot.session_file_for_export(bot, 111, 999) is None

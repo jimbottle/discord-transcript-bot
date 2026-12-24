@@ -4,6 +4,7 @@ import asyncio
 import os
 from types import SimpleNamespace
 
+from src import sessions
 from src.bot.volo_bot import VoloBot
 from src.transcript_lines import parse_transcript_text
 from src.utils import pdf_generator as pg
@@ -46,6 +47,11 @@ def test_export_uses_this_process_recording_then_falls_back_to_disk(
     monkeypatch.chdir(tmp_path)
     live = tmp_path / "live.txt"
     live.write_text("x")
+    # /scribe tags every recording; one whose tag cannot be read is not
+    # trusted when the caller's table must be checked (5p3).
+    sessions.write_meta(
+        live, sessions.SessionMeta(session_day="2026-10-20", guild_id=1)
+    )
     fake = SimpleNamespace(guild_last_session_file={1: str(live)})
     assert VoloBot.session_file_for_export(fake, 1) == str(live)
 

@@ -404,46 +404,79 @@ def session_files(transcript_path) -> list:
 @dataclass
 class TableScope:
     """Which recordings of a server count as the caller's table
-    (discord-transcript-bot-5p3). ``group``: only that group's.
+    (discord-transcript-bot-5p3). ``group``: only that group's, plus
+    recordings with no group made in one of its ``group_channels``.
     Otherwise none of the groups in ``exclude`` (other tables, bound to
-    their own voice channels). ``single_table``: the library could not say
-    which groups those are, so the server's recordings count only when
-    they show one table."""
+    their own voice channels) and no group-less recording made in one of
+    their ``exclude_channels``. ``single_table``: the library could not say
+    which tables there are, so the server's recordings count only when they
+    show one table."""
 
     group: Optional[str] = None
+    group_channels: frozenset = frozenset()
     exclude: frozenset = frozenset()
+    exclude_channels: frozenset = frozenset()
     single_table: bool = False
+
+    @property
+    def restricted(self) -> bool:
+        return bool(self.group or self.exclude or self.single_table)
 
     def admits(self, meta: "SessionMeta") -> bool:
         if self.group is not None:
-            return meta.group == self.group
-        return meta.group not in self.exclude
+            return meta.group == self.group or (
+                meta.group is None and meta.channel_id in self.group_channels
+            )
+        if meta.group in self.exclude:
+            return False
+        return not (meta.group is None and meta.channel_id in self.exclude_channels)
+
+
+def table_of(meta: "SessionMeta"):
+    """The table a recording was made by: its group, else its voice
+    channel, else its server (as :attr:`SessionMeta.key` tells sessions
+    apart without a campaign; a table keeps its group across campaigns)."""
+    if meta.group:
+        return ("group", meta.group)
+    if meta.channel_id:
+        return ("channel", meta.channel_id)
+    return ("server", meta.guild_id)
+
+
+def guild_tables(guild_id, transcripts_dir) -> set:
+    """The tables (:func:`table_of`) that recorded in ``guild_id``."""
+    d = Path(transcripts_dir)
+    if guild_id is None or not d.is_dir():
+        return set()
+    out = set()
+    for txt in d.glob("*.txt"):
+        meta = read_meta(txt)
+        if meta is not None and meta.guild_id == int(guild_id):
+            out.add(table_of(meta))
+    return out
 
 
 def latest_for_guild(guild_id, transcripts_dir, scope=None) -> Optional[Path]:
     """The newest recording tagged with ``guild_id`` in ``transcripts_dir``
-    that ``scope`` (a :class:`TableScope`) admits, or None. Recording names
-    are timestamps, so name order is time order. Lets /generate_pdf find
-    the last session after /stop, /disconnect or a bot restart, when no
-    sink is left to ask."""
+    that ``scope`` (a :class:`TableScope`) admits, or None; with
+    ``scope.single_table``, None when the server has recorded more than one
+    table (no way to tell which is the caller's: fail closed). Recording
+    names are timestamps, so name order is time order. Lets /generate_pdf
+    find the last session after /stop, /disconnect or a bot restart, when
+    no sink is left to ask."""
     d = Path(transcripts_dir)
     if guild_id is None or not d.is_dir():
         return None
     scope = scope or TableScope()
-    found, groups = None, set()
+    if scope.single_table and len(guild_tables(guild_id, d)) > 1:
+        return None
     for txt in sorted(d.glob("*.txt"), reverse=True):
         meta = read_meta(txt)
         if meta is None or meta.guild_id != int(guild_id):
             continue
-        if not scope.single_table:
-            if scope.admits(meta):
-                return txt
-            continue
-        groups.add(meta.group)
-        if len(groups) > 1:
-            return None  # several tables and no way to tell which: fail closed
-        found = found or txt
-    return found
+        if scope.single_table or scope.admits(meta):
+            return txt
+    return None
 
 
 def join(files) -> str:
