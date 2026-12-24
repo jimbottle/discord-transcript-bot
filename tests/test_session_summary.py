@@ -431,6 +431,25 @@ def test_a_rule_before_the_recap_does_not_hide_the_rewards(lib, tmp_path):
     assert post.endswith(f"happened.\n\n**Rewards:** {REWARDS}")
 
 
+def test_a_recap_cached_with_a_rule_still_posts_its_rewards(lib, tmp_path):
+    """A recap saved before the rule fix keeps '---' at the end of its
+    summary; posted from the cache (no model call), the Rewards line must
+    still be found and the post must not end in the rule (roborev #9037)."""
+    _earlier_fixture(lib, tmp_path)
+    first, late = _night_13(tmp_path)
+    cached = recaps.Recap(
+        text="plain facts",
+        topics="a",
+        summary=f"The deal went bad.\n\nRewards: {REWARDS}\n\n---",
+        model="m",
+    )
+    recaps.save([first, late], cached)
+    s = session_summary.summarise(first, lib, ask=_fake_ask(answer="unused"))
+    assert not s.generated
+    (post,) = session_summary.messages(lib, s)
+    assert post.endswith(f"The deal went bad.\n\n**Rewards:** {REWARDS}")
+
+
 def test_an_old_recap_without_a_summary_is_written_again(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     first, late = _night_13(tmp_path)
