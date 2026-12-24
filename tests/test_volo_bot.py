@@ -369,6 +369,39 @@ def test_heartbeat_loop_warns_per_stalled_guild_and_cancels_cleanly(
     assert iterations["n"] >= 1
 
 
+def test_a_stall_before_any_decode_returned_names_the_cold_model(monkeypatch, caplog):
+    """A first decode on a cold model downloads its weights (minutes): the
+    warning says so instead of calling the sink wedged (roborev #9098)."""
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(_seconds):
+        await real_sleep(0)
+
+    monkeypatch.setattr(vb_mod.asyncio, "sleep", fast_sleep)
+    fake = SimpleNamespace(_write_runtime_state=lambda: [42])
+
+    def warnings_with(returned):
+        monkeypatch.setattr(vb_mod, "decode_returned", lambda: returned)
+        caplog.clear()
+
+        async def drive():
+            task = asyncio.ensure_future(VoloBot._heartbeat_loop(fake))
+            for _ in range(3):
+                await real_sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        with caplog.at_level(logging.WARNING, logger="src.bot.volo_bot"):
+            asyncio.run(drive())
+        return [r.getMessage() for r in caplog.records if "STALLED" in r.getMessage()]
+
+    first = warnings_with(False)
+    assert first and all("make prewarm" in w for w in first)
+    later = warnings_with(True)
+    assert later and all("wedged" in w and "prewarm" not in w for w in later)
+
+
 def test_heartbeat_loop_swallows_write_errors_and_keeps_running(monkeypatch):
     """A _write_runtime_state failure is swallowed (non-cancel) so one bad
     write never kills the heartbeat; the loop keeps beating until cancelled."""
@@ -745,7 +778,6 @@ def test_shutdown_stops_every_recorder_then_drains_the_sinks_together():
     one's drain, and two slow drains added up past the dashboard's stop
     wait (discord-transcript-bot-brg)."""
     import threading
-    import time
 
     events = []
     both_draining = threading.Barrier(2, timeout=5)
@@ -757,9 +789,9 @@ def test_shutdown_stops_every_recorder_then_drains_the_sinks_together():
         def stop_voice_thread(self):
             events.append(f"drain {self.gid}")
             # Each drain waits for the other: they only pass if they run
-            # at the same time.
+            # at the same time (run one after the other, the first times
+            # out and the barrier ends broken).
             both_draining.wait()
-            time.sleep(0.3)
 
         def close(self):
             events.append(f"close {self.gid}")
@@ -785,14 +817,11 @@ def test_shutdown_stops_every_recorder_then_drains_the_sinks_together():
         guild_is_recording={7: True, 8: True},
         voice_clients=list(vcs.values()),
     )
-    started = time.monotonic()
     asyncio.run(VoloBot.stop_and_cleanup(fake))
-    elapsed = time.monotonic() - started
     assert events[:2] == ["stop 7", "stop 8"]
     assert set(events[2:6]) == {"drain 7", "drain 8", "close 7", "close 8"}
     assert events[6:] == ["disconnect 7", "disconnect 8"]
     assert not both_draining.broken
-    assert elapsed < 0.55  # one drain's time, not two
     assert fake.guild_whisper_sinks == {} and fake.guild_to_helper == {}
 
 
