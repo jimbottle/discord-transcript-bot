@@ -11,6 +11,8 @@ to the bot it's supposed to monitor.
 
 import os
 
+import pytest
+
 import bot_manager as bm_mod
 from bot_manager import BotManager
 
@@ -92,13 +94,16 @@ DECOY = "/Users/x/mcp-servers/google_workspace_mcp/main.py --tool-tier extended"
 
 
 class _FakeRun:
-    def __init__(self, stdout):
+    def __init__(self, stdout, returncode=0):
         self.stdout = stdout
+        self.returncode = returncode
 
 
-def _procs(monkeypatch, bm, procs, pgrep=""):
+def _procs(monkeypatch, bm, procs, pgrep="", returncode=0):
     """procs: pid -> (command, cwd). pgrep: what the scan returns."""
-    monkeypatch.setattr(bm_mod.subprocess, "run", lambda *a, **k: _FakeRun(pgrep))
+    monkeypatch.setattr(
+        bm_mod.subprocess, "run", lambda *a, **k: _FakeRun(pgrep, returncode)
+    )
     monkeypatch.setattr(bm, "_proc_command", lambda pid: procs.get(pid, (None,))[0])
     monkeypatch.setattr(bm, "_proc_cwd", lambda pid: procs.get(pid, (None, None))[1])
 
@@ -307,6 +312,81 @@ def test_a_late_exit_keeps_the_files_of_a_bot_started_since(monkeypatch, tmp_pat
     assert health.exists() and state.exists()
 
 
+def test_status_reads_the_stopping_pid_once(monkeypatch, tmp_path):
+    """Stop's wait loop clears _stopping_pid from another thread the moment
+    the bot exits. Landing between two reads in status(), it made the
+    second read None and os.kill(None, 0) raised: a 500 on the poll."""
+
+    class ClearedAfterEachRead(BotManager):
+        pending = None
+
+        @property
+        def _stopping_pid(self):
+            value, self.pending = self.pending, None
+            return value
+
+        @_stopping_pid.setter
+        def _stopping_pid(self, value):
+            self.pending = value
+
+    monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(tmp_path / "h.json"))
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(tmp_path / "s.json"))
+    bm = ClearedAfterEachRead()
+    bm._stopping_pid = 4321
+    asked = []
+    monkeypatch.setattr(bm, "_exited", lambda p: asked.append(p) or True)
+    assert bm.status() == {"status": "stopped", "pid": None, "external": False}
+    assert asked == [4321]
+
+
+def test_each_start_gets_a_fresh_stderr_log(monkeypatch, tmp_path):
+    """bot_stderr.log was appended to forever, and a crash showed the last
+    run's output along with this one's. Each start keeps the previous
+    run's as bot_stderr.log.1 and reports only its own."""
+    monkeypatch.setattr(bm_mod, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(bm_mod, "HEALTH_STATUS_FILE", str(tmp_path / "h.json"))
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(tmp_path / "s.json"))
+    log = tmp_path / ".logs" / "bot_stderr.log"
+    log.parent.mkdir()
+    log.write_text("Traceback: the last run\n")
+
+    class Crashed:
+        pid = 999
+
+        def poll(self):
+            return 1
+
+    def popen(cmd, stderr=None, **k):
+        stderr.write("ModuleNotFoundError: this run\n")
+        stderr.flush()
+        return Crashed()
+
+    bm = BotManager()
+    _procs(monkeypatch, bm, {})  # no other bot, if start() looks for one
+    monkeypatch.setattr(bm_mod.subprocess, "Popen", popen)
+    try:
+        assert bm.start() is True
+        s = bm.status()
+    finally:
+        bm._close_stderr_fh()
+    assert s["status"] == "crashed"
+    assert s["error"] == "ModuleNotFoundError: this run\n"
+    assert (log.parent / "bot_stderr.log.1").read_text() == "Traceback: the last run\n"
+
+
+def test_stderr_tail_is_read_from_the_end_of_the_file(tmp_path):
+    log = tmp_path / "bot_stderr.log"
+    log.write_bytes(b"x" * 1_000_000 + "\nlast line \u2713\n".encode())
+    bm = BotManager()
+    bm._stderr_log = str(log)
+    tail = bm._read_stderr()
+    assert len(tail) == 2000 and tail.endswith("\nlast line \u2713\n")
+    log.write_text("short\n")
+    assert bm._read_stderr() == "short\n"
+    log.unlink()
+    assert bm._read_stderr() is None
+
+
 def test_stop_external_concurrent_requests_signal_once(monkeypatch, tmp_path):
     """Two Stop requests at once (two tabs): one SIGINT."""
     import threading
@@ -479,3 +559,133 @@ def test_own_stop_is_signalled_once_and_reads_as_stopping(monkeypatch, tmp_path)
     assert results == [True]
     assert not proc.killed and bm._process is None
     assert bm.status()["status"] == "stopped"
+
+
+# ── start() never launches a second bot (discord-transcript-bot-c96) ──
+
+
+class _Alive:
+    pid = 999
+
+    def poll(self):
+        return None
+
+
+def _starter(monkeypatch, tmp_path, procs=None, pgrep="", returncode=0):
+    """A BotManager rooted in tmp_path (state files, stderr log) whose
+    process scan sees `procs` and whose spawn is recorded, never run."""
+    monkeypatch.setattr(bm_mod, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        bm_mod, "HEALTH_STATUS_FILE", str(tmp_path / "health_status.json")
+    )
+    monkeypatch.setattr(bm_mod, "BOT_STATE_FILE", str(tmp_path / "bot_state.json"))
+    bm = BotManager()
+    _procs(monkeypatch, bm, procs or {}, pgrep=pgrep, returncode=returncode)
+    spawned = []
+    monkeypatch.setattr(
+        bm_mod.subprocess, "Popen", lambda cmd, **k: spawned.append(cmd) or _Alive()
+    )
+    return bm, spawned
+
+
+def test_start_refuses_while_an_external_bot_is_starting(monkeypatch, tmp_path):
+    """`make start` writes its health file only once its checks run, after
+    the model imports and the Discord login, so status() reads "stopped"
+    meanwhile. Start must still see the process and leave its files."""
+    state = tmp_path / "bot_state.json"
+    state.write_text("{}")
+    bm, spawned = _starter(
+        monkeypatch,
+        tmp_path,
+        {4321: (f"{PY} main.py", str(tmp_path))},
+        pgrep="4321\n",
+    )
+    assert bm.status()["status"] == "stopped"
+    with pytest.raises(bm_mod.StartRefused, match="already running or starting"):
+        bm.start()
+    assert spawned == []
+    assert state.exists()
+
+
+def test_start_refuses_while_a_signalled_bot_is_still_stopping(monkeypatch, tmp_path):
+    """A bot Stop sent SIGINT to counts until it has exited, even when the
+    scan misses it, and start() no longer forgets it."""
+    bm, spawned = _starter(monkeypatch, tmp_path, pgrep="", returncode=1)
+    bm._stopping_pid = 4321
+    monkeypatch.setattr(bm, "_exited", lambda p: False)
+    with pytest.raises(bm_mod.StartRefused, match="still stopping"):
+        bm.start()
+    assert spawned == [] and bm._stopping_pid == 4321
+    monkeypatch.setattr(bm, "_exited", lambda p: True)
+    try:
+        assert bm.start() is True
+        assert len(spawned) == 1 and bm._stopping_pid is None
+    finally:
+        bm._close_stderr_fh()
+
+
+def test_start_refuses_when_it_cannot_look_for_a_bot(monkeypatch, tmp_path):
+    bm, spawned = _starter(monkeypatch, tmp_path, returncode=3)
+    with pytest.raises(bm_mod.StartRefused, match="Could not check"):
+        bm.start()
+
+    def no_pgrep(*a, **k):
+        raise OSError("pgrep not found")
+
+    monkeypatch.setattr(bm_mod.subprocess, "run", no_pgrep)
+    with pytest.raises(bm_mod.StartRefused, match="Could not check"):
+        bm.start()
+    assert spawned == []
+
+
+def test_start_ignores_a_decoy_and_refuses_its_own_running_bot(monkeypatch, tmp_path):
+    bm, spawned = _starter(
+        monkeypatch,
+        tmp_path,
+        {44875: (f"{PY} {DECOY}", str(tmp_path))},
+        pgrep="44875\n",
+    )
+    try:
+        assert bm.start() is True
+        assert [cmd[1:] for cmd in spawned] == [["main.py"]]
+        with pytest.raises(bm_mod.StartRefused, match="already running"):
+            bm.start()
+        assert len(spawned) == 1
+    finally:
+        bm._close_stderr_fh()
+
+
+def test_concurrent_starts_launch_one_bot(monkeypatch, tmp_path):
+    """Two Start requests at once (two tabs): one bot."""
+    import threading
+
+    bm, spawned = _starter(monkeypatch, tmp_path, pgrep="", returncode=1)
+    gate = threading.Barrier(2)
+    real_scan = bm._scan_for_bot
+
+    def slow_scan():
+        try:
+            gate.wait(timeout=0.5)
+        except threading.BrokenBarrierError:
+            pass
+        return real_scan()
+
+    monkeypatch.setattr(bm, "_scan_for_bot", slow_scan)
+    results = []
+
+    def start():
+        try:
+            results.append(bm.start())
+        except bm_mod.StartRefused:
+            results.append(False)
+
+    threads = [threading.Thread(target=start) for _ in range(2)]
+    try:
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    finally:
+        bm._close_stderr_fh()
+    assert sorted(results) == [False, True]
+    assert len(spawned) == 1

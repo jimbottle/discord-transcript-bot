@@ -44,6 +44,7 @@ NO_SESSION_YET = (
     "This server has no recorded session yet, so there is no summary to write."
 )
 NOTHING_SAID = "Nothing was transcribed in that session, so there is no summary."
+EMPTY_ANSWER = "The model returned an empty answer, so there is no summary. Try again."
 ALREADY_RUNNING = "A summary of that session is already being written."
 NO_SUMMARY = (
     "The model's answer was missing a section, so there is no summary to "
@@ -111,18 +112,38 @@ def find(transcripts_dir, session_id, guild_id, lib=None) -> Path:
     return path
 
 
+def _includes_live(meta, files, recording) -> bool:
+    """Whether a recording being written now belongs to this session. A
+    live recording has no .txt until its first line is transcribed (after
+    /stop then /scribe, or a voice-recovery restart), so it is matched by
+    the tag /scribe wrote for it, not only by name
+    (discord-transcript-bot-zpz)."""
+    names = {f.name for f in files}
+    for live in recording:
+        if not live:
+            continue
+        live = Path(live)
+        if live.name in names:
+            return True
+        # recording paths may be relative to the bot's working directory
+        tag = sessions.read_meta(files[0].parent / live.name)
+        if tag is not None and sessions.same_night(meta, tag):
+            return True
+    return False
+
+
 def summarise(path, lib, *, recording=(), refresh=False, ask=None) -> Summary:
     """The summary of the session ``path`` belongs to. Blocking: one model
     call unless a recap is cached. ``recording`` is the files being written
     right now; a session that includes one is refused. Raises
-    :class:`SummaryError`, or the provider's ``AskFailed``/``AskBlocked``."""
+    :class:`SummaryError`, the provider's ``AskFailed``/``AskBlocked``, or
+    ``OSError`` when the recap file cannot be written."""
     meta = sessions.read_meta(path)
     if meta is None:
         raise SummaryError(NOTHING_RECORDED)
     # The night as /ask groups it, which is what the recap is checked against.
     files = sessions.story_night_files(path)
-    live = {Path(p).name for p in recording if p}
-    if live & {f.name for f in files}:
+    if _includes_live(meta, files, recording):
         raise SummaryError(STILL_RECORDING)
     if not refresh:
         cached = recaps.load(files)
@@ -146,10 +167,10 @@ def summarise(path, lib, *, recording=(), refresh=False, ask=None) -> Summary:
             raise SummaryError(NO_SUMMARY)
     except recaps.NoRecapSection as e:
         raise SummaryError(NO_SUMMARY) from e
+    except recaps.NothingTranscribed as e:  # also a tag with no .txt
+        raise SummaryError(NOTHING_SAID) from e
     except recaps.RecapError as e:
-        raise SummaryError(NOTHING_SAID) from e
-    except FileNotFoundError as e:  # tagged, but nobody spoke: no .txt
-        raise SummaryError(NOTHING_SAID) from e
+        raise SummaryError(EMPTY_ANSWER) from e
     finally:
         with _running_lock:
             _running.discard(key)

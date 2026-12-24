@@ -41,3 +41,13 @@ def test_pre_commit_ruff_matches_the_project_pin():
         "bump the astral-sh/ruff-pre-commit rev in .pre-commit-config.yaml "
         "to the ruff version pinned in pyproject.toml"
     )
+
+
+def test_requirements_txt_pins_the_same_ruff():
+    """The ./venv and the Docker image install from requirements.txt, which
+    listed black and pylint long after ruff replaced them (3u4)."""
+    with open(os.path.join(ROOT, "requirements.txt")) as fh:
+        lines = [line.split("#")[0].strip() for line in fh]
+    assert not {"black", "pylint"} & set(lines), "ruff replaced black and pylint"
+    pins = [line for line in lines if re.match(r"ruff\b", line)]
+    assert pins == [f"ruff=={_pyproject_ruff()}"], pins

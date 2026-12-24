@@ -59,8 +59,6 @@ def _make_sink(tmp_path, monkeypatch, player_map=None):
     transcripts/ side effect lands there."""
     monkeypatch.chdir(tmp_path)
     sink = WhisperSink(
-        transcript_queue=MagicMock(),
-        loop=MagicMock(),
         data_length=50000,
         max_speakers=10,
         transcriber_type="local",
@@ -658,6 +656,27 @@ def test_transcribe_audio_forwards_configured_params_to_backend(tmp_path, monkey
     sink.close()
 
 
+def test_capture_info_records_the_decode_settings_the_backend_uses(
+    tmp_path, monkeypatch
+):
+    """3u4: MLX decodes in one greedy pass at temperature 0 and ignores
+    beam_size, best_of and VAD, so its capture info records that, not them."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink._backend = SimpleNamespace(name="mlx-whisper", model_id="repo")
+    mlx = sink._capture_session_info("s")
+    assert mlx["backend"] == "mlx-whisper" and mlx["temperature"] == 0.0
+    assert not {"beam_size", "best_of", "vad_parameters"} & set(mlx)
+    sink._backend = SimpleNamespace(name="faster-whisper", model_id="large-v3")
+    fw = sink._capture_session_info("s")
+    assert (fw["beam_size"], fw["best_of"]) == (
+        ws.WHISPER_BEAM_SIZE,
+        ws.WHISPER_BEST_OF,
+    )
+    assert fw["vad_parameters"] == {"min_silence_duration_ms": 150, "threshold": 0.8}
+    assert "temperature" not in fw
+    sink.close()
+
+
 # ── Parallel transcription with in-order commit (discord-transcript-bot-hin) ──
 # Transcriptions run concurrently on the executor, but results must be
 # WRITTEN in the order their segments were submitted: a chunk that finishes
@@ -1224,6 +1243,62 @@ def test_speaker_accumulates_chunks_and_span():
     spk.add_chunk(b"bb", 12.5)
     assert spk.chunk_count == 2 and spk.span_s == 2.5 and spk.data == [b"aa", b"bb"]
     assert spk.first_word == 10.0 and spk.last_word == 12.5
+
+
+# ── a lone chunk is dropped, not kept (discord-transcript-bot-kt4) ──
+
+
+def test_a_lone_chunk_does_not_glue_onto_the_next_utterance(tmp_path, monkeypatch):
+    """One packet, then a pause, then real speech: the speech must be one
+    segment stamped with its own time, not the packet's."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink.SILENCE_GAP_S = 0.2
+    submitted = []
+    monkeypatch.setattr(
+        sink,
+        "transcribe",
+        lambda spk: submitted.append((spk.user, spk.first_word, spk.chunk_count)) or "",
+    )
+    old = time.time() - 600
+    sink.voice_queue.put_nowait([1, b"aa", old])  # a lone click, long ago
+    sink.running = True
+    th = threading.Thread(target=sink.insert_voice, daemon=True)
+    th.start()
+    deadline = time.time() + 2
+    while sink.speakers and time.time() < deadline:
+        time.sleep(0.02)
+    assert sink.speakers == [], "a paused lone chunk must leave the buffer"
+    start = time.time()
+    for _ in range(10):
+        sink.voice_queue.put_nowait([1, b"bb", time.time()])
+    deadline = time.time() + 3
+    while not submitted and time.time() < deadline:
+        time.sleep(0.02)
+    sink.running = False
+    th.join(timeout=2)
+    assert len(submitted) == 1
+    user, first_word, chunks = submitted[0]
+    assert user == 1 and chunks == 10
+    assert first_word >= start - 0.01
+    sink.close()
+
+
+def test_max_speakers_is_a_cap_and_a_dropped_speaker_is_logged_once(
+    tmp_path, monkeypatch, caplog
+):
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink.max_speakers = 2
+    t = time.time()
+    for uid in (1, 2, 3, 3):
+        sink.voice_queue.put_nowait([uid, b"aa", t])
+    with caplog.at_level("WARNING", logger=ws.logger.name):
+        sink._drain_voice_queue()
+    assert [s.user for s in sink.speakers] == [1, 2]
+    drops = [
+        r for r in caplog.records if "Dropping audio from user 3" in r.getMessage()
+    ]
+    assert len(drops) == 1
+    sink.close()
 
 
 # ── pending work for the stall watchdog (discord-transcript-bot-aw7) ──
