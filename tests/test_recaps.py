@@ -160,6 +160,24 @@ def test_generate_writes_a_recap_beside_the_first_recording(lib, tmp_path):
     assert recaps.load(list(reversed(files))) == recap
 
 
+def test_a_recording_that_grows_during_the_model_call_makes_the_recap_stale(
+    lib, tmp_path
+):
+    """The fingerprint was taken after the model answered, so a line
+    written meanwhile looked covered (discord-transcript-bot-hms)."""
+    _earlier_fixture(lib, tmp_path)
+    files = _night_13(tmp_path)
+    inner = _fake_ask()
+
+    def ask(*args, **kwargs):
+        with open(files[-1], "a") as fh:
+            fh.write("[2026-10-13 23:59:00] [371] Kade (Vex): one more thing\n")
+        return inner(*args, **kwargs)
+
+    recaps.generate(files, ask=ask)
+    assert recaps.load(files) is None
+
+
 def test_a_recap_is_dropped_when_the_session_changes(lib, tmp_path):
     _earlier_fixture(lib, tmp_path)
     files = _night_13(tmp_path)
