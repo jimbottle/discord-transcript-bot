@@ -548,7 +548,11 @@ def story_night_files(transcript_path) -> list:
     That can be wider than ``session_files`` (same key), e.g. a night
     where one recording names the campaign and another only the game and
     group. Whoever caches something per earlier session (src/recaps.py)
-    must use this set, or /ask will not find it (roborev #7146)."""
+    must use this set, or /ask will not find it (roborev #7146). It always
+    includes the recordings with the same key, which matters when none
+    names a campaign or a game and group: ``_same_story`` is then False
+    even for a recording with itself, and /summary read one recording of
+    the session (discord-transcript-bot-60n)."""
     target = Path(transcript_path)
     meta = read_meta(target)
     if meta is None:
@@ -556,10 +560,9 @@ def story_night_files(transcript_path) -> list:
     out = []
     for txt in sorted(target.parent.glob("*.txt")):
         other = read_meta(txt)
-        if (
-            other is not None
-            and other.session_day == meta.session_day
-            and _same_story(meta, other)
+        if other is not None and (
+            other.key == meta.key
+            or (other.session_day == meta.session_day and _same_story(meta, other))
         ):
             out.append(txt)
     return out or [target]

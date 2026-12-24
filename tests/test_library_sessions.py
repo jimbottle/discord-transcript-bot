@@ -758,3 +758,23 @@ def test_add_campaign_at_the_same_moment_keeps_every_campaign(lib):
     assert errors == []
     assert {f"arc-{i}" for i in range(12)} <= set(library.load(lib.root).campaigns)
     assert not list(lib.root.glob("*.tmp"))
+
+
+def test_a_night_with_no_campaign_is_read_whole(tmp_path):
+    """Recordings tagged only with their server (an unbound server, or a
+    group without an active campaign) share a key, so /ask reads them as
+    one session; /summary read only one of them
+    (discord-transcript-bot-60n)."""
+    first = tmp_path / "2026-12-01_20-00-00.txt"
+    late = tmp_path / "2026-12-01_21-30-00.txt"
+    other_day = tmp_path / "2026-12-02_20-00-00.txt"
+    for path, day in (
+        (first, "2026-12-01"),
+        (late, "2026-12-01"),
+        (other_day, "2026-12-02"),
+    ):
+        path.write_text("[2026-12-01 20:00:00] [1] A: hi\n")
+        sessions.write_meta(path, sessions.SessionMeta(session_day=day, guild_id=42))
+    assert sessions.session_files(late) == [first, late]
+    assert sessions.story_night_files(late) == [first, late]
+    assert sessions.story_night_files(first) == [first, late]
