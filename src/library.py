@@ -145,6 +145,20 @@ class Library:
             None,
         )
 
+    def server_group(self, guild_id=None) -> Optional[str]:
+        """The one group bound to the whole of ``guild_id`` and to no voice
+        channel, or None (none, or several, so which is meant cannot be
+        told): the server's table outside any group's own channel
+        (discord-transcript-bot-5p3)."""
+        if guild_id is None:
+            return None
+        found = [
+            g.id
+            for g in self.groups.values()
+            if int(guild_id) in g.discord_guilds and not g.discord_channels
+        ]
+        return found[0] if len(found) == 1 else None
+
     def game_for(self, campaign_id: Optional[str]) -> Optional[str]:
         c = self.campaigns.get(campaign_id) if campaign_id else None
         return c.game if c else None

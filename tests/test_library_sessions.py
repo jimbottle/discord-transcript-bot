@@ -884,29 +884,23 @@ def test_carrying_on_a_channel_keyed_session_from_another_channel(tmp_path):
     assert new.key == earlier.key and new.session_id == "AAAA-AAAA"
 
 
-def test_latest_for_guild_can_be_held_to_one_group(tmp_path):
+def test_latest_for_guild_can_be_held_to_one_table(tmp_path):
     a = _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
     b = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, group="side-table")
-    scope = sessions.TableScope
     assert sessions.latest_for_guild(111, tmp_path) == b
-    assert sessions.latest_for_guild(111, tmp_path, scope(group="noah-gm")) == a
-    assert sessions.latest_for_guild(111, tmp_path, scope(group="nobody")) is None
-    # another table's recordings left out
-    assert (
-        sessions.latest_for_guild(
-            111, tmp_path, scope(exclude=frozenset({"side-table"}))
-        )
-        == a
-    )
+    assert sessions.latest_for_guild(111, tmp_path, ("group", "noah-gm")) == a
+    assert sessions.latest_for_guild(111, tmp_path, ("group", "nobody")) is None
     # no library to tell them apart: several tables in the server fail closed
-    assert sessions.latest_for_guild(111, tmp_path, scope(single_table=True)) is None
+    assert sessions.caller_table(111, 999, tmp_path) is None
+    assert sessions.caller_table(111, None, tmp_path) is None
 
 
 def test_with_no_library_a_one_table_server_still_finds_its_session(tmp_path):
     _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
     b = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, group="noah-gm")
-    scope = sessions.TableScope(single_table=True)
-    assert sessions.latest_for_guild(111, tmp_path, scope) == b
+    table = sessions.caller_table(111, 999, tmp_path)
+    assert table == ("group", "noah-gm")
+    assert sessions.latest_for_guild(111, tmp_path, table) == b
 
 
 def test_channel_group_counts_only_channel_bindings(lib):
@@ -955,25 +949,25 @@ def test_with_no_readable_library_several_tables_fail_closed(tmp_path, monkeypat
     assert VoloBot.session_file_for_export(bot, 111, 999) is None
 
 
-def test_a_group_less_recording_in_a_bound_channel_is_that_tables(tmp_path):
+def test_a_group_less_recording_in_a_bound_channel_is_that_tables(lib, tmp_path):
     """A recording made in side-table's channel before the group was set
     up carries no group, but it is still that table's."""
     a = _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
     b = _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, channel_id=999)
-    other = sessions.TableScope(
-        exclude=frozenset({"side-table"}), exclude_channels=frozenset({999})
-    )
-    own = sessions.TableScope(group="side-table", group_channels=frozenset({999}))
-    assert sessions.latest_for_guild(111, tmp_path, other) == a
-    assert sessions.latest_for_guild(111, tmp_path, own) == b
+    assert sessions.table_of(sessions.read_meta(b), lib) == ("group", "side-table")
+    elsewhere = sessions.caller_table(111, 5, tmp_path, lib)
+    assert elsewhere == ("group", "noah-gm")
+    assert sessions.latest_for_guild(111, tmp_path, elsewhere, lib) == a
+    own = sessions.caller_table(111, 999, tmp_path, lib)
+    assert sessions.latest_for_guild(111, tmp_path, own, lib) == b
 
 
 def test_tables_without_a_group_are_told_apart_by_channel(tmp_path):
     _table_rec(tmp_path, "2026-12-01_19-00-00", guild_id=111, channel_id=5)
     _table_rec(tmp_path, "2026-12-01_20-00-00", guild_id=111, channel_id=6)
     assert len(sessions.guild_tables(111, tmp_path)) == 2
-    scope = sessions.TableScope(single_table=True)
-    assert sessions.latest_for_guild(111, tmp_path, scope) is None
+    assert sessions.caller_table(111, 5, tmp_path) == ("channel", 5)
+    assert sessions.caller_table(111, 7, tmp_path) is None
 
 
 def test_a_cached_recording_that_cannot_be_placed_is_skipped(
@@ -999,3 +993,92 @@ def test_a_cached_recording_that_cannot_be_placed_is_skipped(
     _table_rec(t, "2026-12-01_20-00-00", guild_id=111, group="noah-gm")
     bot = SimpleNamespace(guild_last_session_file={111: str(side)})
     assert VoloBot.session_file_for_export(bot, 111, 999) is None
+
+
+def _export(monkeypatch, root, library_dir, cache=None):
+    """``VoloBot.session_file_for_export`` run in ``root`` (its transcripts
+    under ``root/transcripts``) with the library in ``library_dir``."""
+    from types import SimpleNamespace
+
+    from src.bot.volo_bot import VoloBot
+
+    monkeypatch.setenv("LIBRARY_DIR", str(library_dir))
+    monkeypatch.chdir(root)
+    bot = SimpleNamespace(guild_last_session_file=dict(cache or {}))
+    return lambda guild, channel=None: VoloBot.session_file_for_export(
+        bot, guild, channel
+    )
+
+
+def test_where_no_group_is_bound_each_table_gets_its_own_channels_session(
+    lib, tmp_path, monkeypatch
+):
+    """Server 222 has no group in the library: its tables are its voice
+    channels. Sitting in one, never the other's newer session; from a
+    channel no table recorded in, fail closed while there are two."""
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    a = _table_rec(t, "2026-12-01_19-00-00", guild_id=222, channel_id=5)
+    b = _table_rec(t, "2026-12-01_20-00-00", guild_id=222, channel_id=6)
+    export = _export(monkeypatch, tmp_path, lib.root, {222: str(b)})
+    assert export(222, 5) == str(a)
+    assert export(222, 6) == str(b)
+    assert export(222, 7) is None  # a text channel: which table is meant?
+    assert export(222) is None
+    # one table on the server: found from anywhere
+    c = _table_rec(t, "2026-12-01_21-00-00", guild_id=333, channel_id=8)
+    assert export(333, 7) == str(c)
+    assert export(333) == str(c)
+
+
+def test_a_live_recording_nobody_has_spoken_in_counts_as_its_tables(
+    lib, tmp_path, monkeypatch
+):
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    _table_rec(t, "2026-12-01_19-00-00", guild_id=222, channel_id=6)
+    fresh = t / "2026-12-01_20-00-00.txt"  # only its .meta.json so far
+    sessions.write_meta(
+        fresh,
+        sessions.SessionMeta(session_day="2026-12-01", guild_id=222, channel_id=5),
+    )
+    export = _export(monkeypatch, tmp_path, lib.root, {222: str(fresh)})
+    assert export(222, 5) == str(fresh)
+    assert export(222, 7) is None  # two tables now, not the live one by default
+
+
+def test_a_recording_in_a_bound_channel_tagged_for_another_group(
+    lib, tmp_path, monkeypatch
+):
+    """Made in side-table's channel 999 but auto-tagged noah-gm (before the
+    channel was bound): it cannot be placed, so neither table gets it as
+    its latest. Retagged on the dashboard, the tag is the owner's choice."""
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    own = _table_rec(t, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
+    stray = _table_rec(
+        t, "2026-12-01_20-00-00", guild_id=111, channel_id=999, group="noah-gm"
+    )
+    export = _export(monkeypatch, tmp_path, lib.root, {111: str(stray)})
+    assert export(111, 5) == str(own)
+    assert export(111) == str(own)
+    assert export(111, 999) is None
+    meta = sessions.read_meta(stray)
+    meta.source = "manual"
+    sessions.write_meta(stray, meta)
+    assert export(111, 5) == str(stray)
+    assert export(111, 999) is None
+
+
+def test_a_dropped_group_in_a_bound_channel_is_that_channels(
+    lib, tmp_path, monkeypatch
+):
+    t = tmp_path / "transcripts"
+    t.mkdir()
+    own = _table_rec(t, "2026-12-01_19-00-00", guild_id=111, group="noah-gm")
+    old = _table_rec(
+        t, "2026-12-01_20-00-00", guild_id=111, channel_id=999, group="retired"
+    )
+    export = _export(monkeypatch, tmp_path, lib.root)
+    assert export(111, 5) == str(own)  # not the side table's, whatever it says
+    assert export(111, 999) == str(old)  # made in its channel: the side table's

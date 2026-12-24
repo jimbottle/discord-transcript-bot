@@ -98,34 +98,17 @@ def _sample_cpu_pct(obj):
     return pct
 
 
-def _table_scope(channel_id) -> "sessions.TableScope":
-    """Which of a server's recordings are the caller's table's, from where
-    they are (discord-transcript-bot-5p3). In a voice channel a group
-    lists: that group's. Anywhere else (another channel, a DM): none of the
-    groups bound to their own channels, so one table never gets another's
-    session. With no groups to go by (no or an unreadable library.yml), the
-    server's recordings count only if they show a single table."""
+def _library():
+    """The library, or None when it cannot be read: tables are then told
+    apart by their tags alone, so a server with several fails closed
+    (discord-transcript-bot-5p3)."""
     try:
         from src import library
 
-        lib = library.load()
+        return library.load()
     except Exception as e:  # noqa: BLE001 - cannot tell the tables apart
-        logger.warning(f"library unreadable, table lookup fails closed: {e}")
-        return sessions.TableScope(single_table=True)
-    group = lib.channel_group(channel_id)
-    if group is not None:
-        return sessions.TableScope(
-            group=group,
-            group_channels=frozenset(
-                int(c) for c in lib.groups[group].discord_channels
-            ),
-        )
-    bound = [g for g in lib.groups.values() if g.discord_channels]
-    return sessions.TableScope(
-        exclude=frozenset(g.id for g in bound),
-        exclude_channels=frozenset(int(c) for g in bound for c in g.discord_channels),
-        single_table=not lib.groups,
-    )
+        logger.warning(f"library unreadable, table lookup by tag only: {e}")
+        return None
 
 
 def _drain_and_close(sink, guild_id: int):
@@ -790,22 +773,22 @@ class VoloBot(discord.Bot):
         tagged with the guild on disk. None when there is none.
 
         ``channel_id`` is where the caller is (their voice channel, else
-        the channel the command was typed in). When a group lists that
-        channel in ``discord_channels``, only that group's recordings
-        count, so one table of a shared server never gets another's
-        session (discord-transcript-bot-5p3). Elsewhere (another channel,
-        a DM) the recordings of groups bound to their own channels do not
-        count, and with no library to tell tables apart the server counts
-        only when its recordings show one table (``_table_scope``)."""
-        scope = _table_scope(channel_id)
+        the channel the command was typed in; None from a DM). Only the
+        caller's table's recordings count (``sessions.caller_table``: the
+        group bound to that channel or to the whole server, else the voice
+        channel a table recorded in, else the server's only table), so one
+        table of a shared server never gets another's session; when which
+        table is meant cannot be told, None (discord-transcript-bot-5p3)."""
+        lib = _library()
         transcripts = os.path.join(os.getcwd(), "transcripts")
-        if scope.single_table and len(sessions.guild_tables(guild_id, transcripts)) > 1:
-            return None  # several tables, no library to tell them apart
+        table = sessions.caller_table(guild_id, channel_id, transcripts, lib)
+        if table is None:
+            return None
         path = self.guild_last_session_file.get(guild_id)
-        if path and scope.restricted:
+        if path:
             meta = sessions.read_meta(path)
-            # A recording whose tag cannot be read cannot be placed: skip it.
-            if meta is None or (not scope.single_table and not scope.admits(meta)):
+            # Another table's, or a tag that cannot be read: not the caller's.
+            if meta is None or sessions.table_of(meta, lib) != table:
                 path = None
         if path:
             if os.path.exists(path):
@@ -819,7 +802,7 @@ class VoloBot(discord.Bot):
             # recording was deleted: fall back to disk.
             if sessions.meta_path(path).exists():
                 return path
-        found = sessions.latest_for_guild(guild_id, transcripts, scope=scope)
+        found = sessions.latest_for_guild(guild_id, transcripts, table=table, lib=lib)
         return str(found) if found else None
 
     async def update_player_map(self, ctx: discord.context.ApplicationContext) -> int:

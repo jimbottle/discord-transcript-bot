@@ -401,80 +401,109 @@ def session_files(transcript_path) -> list:
     return files or [target]
 
 
-@dataclass
-class TableScope:
-    """Which recordings of a server count as the caller's table
-    (discord-transcript-bot-5p3). ``group``: only that group's, plus
-    recordings with no group made in one of its ``group_channels``.
-    Otherwise none of the groups in ``exclude`` (other tables, bound to
-    their own voice channels) and no group-less recording made in one of
-    their ``exclude_channels``. ``single_table``: the library could not say
-    which tables there are, so the server's recordings count only when they
-    show one table."""
-
-    group: Optional[str] = None
-    group_channels: frozenset = frozenset()
-    exclude: frozenset = frozenset()
-    exclude_channels: frozenset = frozenset()
-    single_table: bool = False
-
-    @property
-    def restricted(self) -> bool:
-        return bool(self.group or self.exclude or self.single_table)
-
-    def admits(self, meta: "SessionMeta") -> bool:
-        if self.group is not None:
-            return meta.group == self.group or (
-                meta.group is None and meta.channel_id in self.group_channels
-            )
-        if meta.group in self.exclude:
-            return False
-        return not (meta.group is None and meta.channel_id in self.exclude_channels)
+# A tag someone chose on purpose: a retag on the dashboard or by
+# scripts/tag_session.py, or a session carried on with /scribe session_id.
+DELIBERATE_SOURCES = ("manual", "continued")
 
 
-def table_of(meta: "SessionMeta"):
-    """The table a recording was made by: its group, else its voice
-    channel, else its server (as :attr:`SessionMeta.key` tells sessions
-    apart without a campaign; a table keeps its group across campaigns)."""
-    if meta.group:
-        return ("group", meta.group)
-    if meta.channel_id:
-        return ("channel", meta.channel_id)
+def _int_or_none(value):
+    try:
+        return None if value is None else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def table_of(meta: "SessionMeta", lib=None):
+    """The table that made a recording, or None when that cannot be told
+    (discord-transcript-bot-5p3). Without a library: its group, else its
+    voice channel, else its server (as :attr:`SessionMeta.key` tells
+    sessions apart without a campaign; a table keeps its group across
+    campaigns). With one, as the library binds tables now: a voice channel
+    bound to a group makes the recording that group's when its tag names
+    no group or one the library no longer has; a tag naming another group
+    of the library settles it only when deliberate (``DELIBERATE_SOURCES``),
+    since an automatic one predates the binding, so the recording cannot be
+    placed. Made anywhere else with no group, it takes the one group bound
+    to its whole server (:meth:`Library.server_group`). A group the library
+    does not know is kept there: with no library every tag stays its own
+    table, so a server with several still fails closed."""
+    channel = _int_or_none(meta.channel_id)
+    if meta.channel_id is not None and channel is None:
+        return None  # a hand-edited tag with a channel that is not an id
+    group = meta.group
+    if lib is not None:
+        bound = lib.channel_group(channel)
+        if bound is not None and group != bound:
+            if group not in lib.groups:  # none, or one the library dropped
+                group = bound
+            elif meta.source not in DELIBERATE_SOURCES:
+                return None
+        elif group is None:
+            group = lib.server_group(_int_or_none(meta.guild_id))
+    if group:
+        return ("group", group)
+    if channel is not None:
+        return ("channel", channel)
     return ("server", meta.guild_id)
 
 
-def guild_tables(guild_id, transcripts_dir) -> set:
-    """The tables (:func:`table_of`) that recorded in ``guild_id``."""
+def guild_tables(guild_id, transcripts_dir, lib=None) -> set:
+    """The tables (:func:`table_of`) that recorded in ``guild_id``, counting
+    a recording nobody has spoken in yet (it has only its .meta.json); one
+    that cannot be placed counts as none."""
     d = Path(transcripts_dir)
     if guild_id is None or not d.is_dir():
         return set()
     out = set()
-    for txt in d.glob("*.txt"):
-        meta = read_meta(txt)
+    for m in d.glob("*.meta.json"):
+        meta = read_meta(m.with_name(m.name[: -len(".meta.json")] + ".txt"))
         if meta is not None and meta.guild_id == int(guild_id):
-            out.add(table_of(meta))
+            out.add(table_of(meta, lib))
+    out.discard(None)
     return out
 
 
-def latest_for_guild(guild_id, transcripts_dir, scope=None) -> Optional[Path]:
-    """The newest recording tagged with ``guild_id`` in ``transcripts_dir``
-    that ``scope`` (a :class:`TableScope`) admits, or None; with
-    ``scope.single_table``, None when the server has recorded more than one
-    table (no way to tell which is the caller's: fail closed). Recording
-    names are timestamps, so name order is time order. Lets /generate_pdf
-    find the last session after /stop, /disconnect or a bot restart, when
-    no sink is left to ask."""
+def caller_table(guild_id, channel_id, transcripts_dir, lib=None):
+    """The table a command from ``channel_id`` (the caller's voice channel,
+    else the channel it was typed in; None from a DM) in ``guild_id``
+    means, or None when that cannot be told (discord-transcript-bot-5p3):
+    the group bound to that channel, else the one bound to the whole server;
+    else the voice channel, when a table recorded there; else the server's
+    only table, leaving out groups bound to their own channels (one table
+    never gets another's session). With two, which one the caller means
+    cannot be told, so it fails closed. ``lib`` None (unreadable): tables
+    are told apart by their tags alone."""
+    if guild_id is None:
+        return None
+    if lib is not None:
+        group = lib.channel_group(channel_id) or lib.server_group(guild_id)
+        if group:
+            return ("group", group)
+    tables = guild_tables(guild_id, transcripts_dir, lib)
+    channel = _int_or_none(channel_id)
+    if channel is not None and ("channel", channel) in tables:
+        return ("channel", channel)
+    private = (
+        {g.id for g in lib.groups.values() if g.discord_channels} if lib else set()
+    )
+    rest = {t for t in tables if not (t[0] == "group" and t[1] in private)}
+    return rest.pop() if len(rest) == 1 else None
+
+
+def latest_for_guild(guild_id, transcripts_dir, table=None, lib=None) -> Optional[Path]:
+    """The newest recording tagged with ``guild_id`` in ``transcripts_dir``,
+    or None; with ``table``, the newest that table made (:func:`table_of`
+    with ``lib``). Recording names are timestamps, so name order is time
+    order. Lets /generate_pdf find the last session after /stop,
+    /disconnect or a bot restart, when no sink is left to ask."""
     d = Path(transcripts_dir)
     if guild_id is None or not d.is_dir():
-        return None
-    scope = scope or TableScope()
-    if scope.single_table and len(guild_tables(guild_id, d)) > 1:
         return None
     for txt in sorted(d.glob("*.txt"), reverse=True):
         meta = read_meta(txt)
         if meta is None or meta.guild_id != int(guild_id):
             continue
-        if scope.single_table or scope.admits(meta):
+        if table is None or table_of(meta, lib) == table:
             return txt
     return None
 
