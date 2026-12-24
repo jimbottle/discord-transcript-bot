@@ -1170,3 +1170,35 @@ def test_speaker_accumulates_chunks_and_span():
     spk.add_chunk(b"bb", 12.5)
     assert spk.chunk_count == 2 and spk.span_s == 2.5 and spk.data == [b"aa", b"bb"]
     assert spk.first_word == 10.0 and spk.last_word == 12.5
+
+
+# ── results held behind a hung decode (discord-transcript-bot-6d0) ──
+
+
+def test_results_held_behind_a_hung_decode_are_written_at_the_drain_timeout(
+    tmp_path, monkeypatch
+):
+    """Clip 0 never returns; clips 1 and 2 finish and wait behind it. At
+    the drain timeout they must be written, not dropped with the .txt."""
+    sink = _make_sink(tmp_path, monkeypatch)
+    sink.DRAIN_TIMEOUT_S = 0.1
+    written = []
+    monkeypatch.setattr(
+        sink,
+        "write_transcription_log",
+        lambda spk, text: written.append((spk.user, text)),
+    )
+    with sink._inflight_cv:
+        sink._inflight += 3  # as _submit_speaker would for seqs 0, 1, 2
+    sink._on_transcribed(1, _spk(1), _done_future("one"))
+    sink._on_transcribed(2, _spk(2), _done_future("two"))
+    assert written == [], "held behind seq 0"
+    sink._wait_for_inflight()
+    assert written == [(1, "one"), (2, "two")]
+    # the hung decode finishes later: written as it comes, not held forever
+    sink._on_transcribed(0, _spk(0), _done_future("zero"))
+    assert written == [(1, "one"), (2, "two"), (0, "zero")]
+    # and later work still commits in order
+    sink._on_transcribed(3, _spk(3), _done_future("three"))
+    assert written[-1] == (3, "three")
+    sink.close()
