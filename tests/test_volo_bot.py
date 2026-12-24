@@ -190,6 +190,7 @@ def test_write_runtime_state_connected_and_recording(tmp_path, monkeypatch):
             "session_file": "2026-05-18_18.txt",
             "output_age": None,  # fake sink has no last_result_at
             "queue_depth": 0,  # fake sink has no voice_queue
+            "inflight": 0,  # nor pending_work
             "stalled": False,
             "members": [],
         }
@@ -270,6 +271,48 @@ def test_a_noisy_quiet_room_is_not_stalled(tmp_path, monkeypatch):
     assert VoloBot._write_runtime_state(fake) == []
     g = json.loads((tmp_path / "bot_state.json").read_text())["guilds"][0]
     assert g["stalled"] is False and g["output_age"] < 10
+
+
+def _pending_sink(session_file, inflight, waiting_age, result_age):
+    now = time.time()
+    return SimpleNamespace(
+        session_file=session_file,
+        voice_queue=_FakeQueue(0),
+        last_result_at=now - result_age,
+        pending_work=lambda: (inflight, now - waiting_age if inflight else None),
+    )
+
+
+def test_a_hung_decode_is_a_stall_though_the_queue_is_empty(tmp_path, monkeypatch):
+    """insert_voice hands clips to the executor without blocking, so a hung
+    decode leaves the voice queue empty: depth alone never flagged it
+    (discord-transcript-bot-aw7)."""
+    monkeypatch.setattr(vb_mod, "BOT_STATE_FILE", str(tmp_path / "bot_state.json"))
+    sess = _aged_session(tmp_path, 10)
+    age = vb_mod.STALL_OUTPUT_AGE_S + 30
+    fake = _write_self(
+        guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
+        guild_whisper_sinks={5: _pending_sink(sess, 11, age, age)},
+        guild_is_recording={5: True},
+    )
+    assert VoloBot._write_runtime_state(fake) == [5]
+    g = json.loads((tmp_path / "bot_state.json").read_text())["guilds"][0]
+    assert g["stalled"] is True and g["queue_depth"] == 0 and g["inflight"] == 11
+
+
+def test_work_that_just_started_after_a_quiet_spell_is_not_a_stall(
+    tmp_path, monkeypatch
+):
+    """The last result can be ten minutes old in a quiet room; the wait is
+    measured from when the pipeline went busy."""
+    monkeypatch.setattr(vb_mod, "BOT_STATE_FILE", str(tmp_path / "bot_state.json"))
+    sess = _aged_session(tmp_path, 600)
+    fake = _write_self(
+        guild_to_helper={5: SimpleNamespace(vc=_vc("voice"))},
+        guild_whisper_sinks={5: _pending_sink(sess, 2, 5, 600)},
+        guild_is_recording={5: True},
+    )
+    assert VoloBot._write_runtime_state(fake) == []
 
 
 def test_write_runtime_state_not_recording_never_stalls(tmp_path, monkeypatch):
