@@ -1,6 +1,6 @@
 """Guarded Pycord runtime patches (discord-transcript-bot-309).
 
-The keep-alive thread on the pinned fix/voice-rec-2 branch retries a
+The keep-alive thread in the pinned Pycord (PR #3159) retries a
 failed UDP send with no delay — thousands of iterations a second — and
 logs it only at DEBUG. On macOS every send fails: it calls sendto() with an
 address on a socket that is already connected, which BSD sockets refuse

@@ -12,7 +12,36 @@ This bot depends on **voice receive** — recording audio from users via pycord'
 
 ## Upstream Tracking
 
-*Last updated: 2026-12-14*
+*Last updated: 2026-12-23*
+
+### 2026-12-23: pin moved to the merge commit `9f7dd16`
+
+Still no release with #3159 (latest 2.8.1, no v2.9 tag). `requirements.txt`,
+`pyproject.toml` and `uv.lock` now pin `9f7dd1656b8a52910abfc7162c140ab0ac76203c`,
+the commit that merged #3159 into master (discord-transcript-bot-llr). What
+changed against `a61fdc9` that the bot touches:
+
+- `Sink.write(data, user)` now unwraps `VoiceData` itself; `WhisperSink.write`
+  overrides it and already reads `data.pcm` / `user.id`, so nothing to adapt.
+  `start_recording(sink, callback, *args)`, `stop_recording()`,
+  `discord.sinks.core.{Filters, Sink, default_filters}`,
+  `discord.sinks.errors.RecordingException` and `discord.opus.Decoder` are
+  unchanged for our use.
+- DAVE decryption happens once, in `voice/receive/reader.py`, on the payload
+  before the Opus decode. `a61fdc9` also called `dave.decrypt` on the decoded
+  PCM in `opus.py`; that step is gone.
+- `davey` 0.2.0 -> 0.1.7: the merged `voice` extra caps it at `<0.2.0`.
+- Packet-loss handling in the decoder changed: no fake packets or FEC from the
+  next packet; a failed decode falls back to PLC with a WARNING.
+- `UDPKeepAlive.delay` is 5.0 seconds (was 5000, so the keep-alive effectively
+  never repeated). `src/bot/pycord_patches.py` still installs: all its
+  `_EXPECTED_FRAGMENTS` are present, and the merged `run` still `sendto`s on
+  the connected socket and `continue`s with no delay after a failed send.
+
+The unit suite passes on the new pin. Only a live session can show that DAVE
+receive still works: `/connect`, `/scribe`, talk, `/stop`, then check the
+transcript has lines from every speaker and the startup log has "Patched Pycord
+UDPKeepAlive.run". The bot's `./venv` keeps `a61fdc9` until that check.
 
 ### 2026-12-14 recheck: #3159 merged, branch deleted, pinned by SHA
 
@@ -140,7 +169,7 @@ Update `requirements.txt` to pin the new version.
 Test that the bot can `/connect` to a voice channel without 4017 errors. DAVE send is available in v2.8.0rc1: `pip install py-cord==2.8.0rc1`.
 
 ### Step 3: Verify voice receive / recording
-Test that `/scribe` produces transcriptions. This depends on PR #3159 being merged and released. To test early, install the pinned commit (the `fix/voice-rec-2` branch itself was deleted on merge): `pip install git+https://github.com/Pycord-Development/pycord@a61fdc9bb986df4143a7819693ac56936bb968ef`. Key areas to check:
+Test that `/scribe` produces transcriptions. This depends on PR #3159 being merged and released. To test early, install the pinned commit, the #3159 merge commit (the `fix/voice-rec-2` branch itself was deleted on merge): `./venv/bin/pip install git+https://github.com/Pycord-Development/pycord@9f7dd1656b8a52910abfc7162c140ab0ac76203c`, into `./venv`, which `make start` runs (a plain `uv sync` installs into `.venv` instead). `./venv/bin/python -c 'import discord; print(discord.__version__)'` then shows the new build. Key areas to check:
 - `WhisperSink.write()` receives decrypted audio bytes (src/sinks/whisper_sink.py)
 - Audio data decodes properly through opus (no `OpusError: corrupted stream`)
 - Transcription output matches pre-DAVE quality

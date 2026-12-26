@@ -1,5 +1,5 @@
-"""Guarded runtime patches for the pinned Pycord voice-receive branch
-(``fix/voice-rec-2``, PR #3159) — see the DAVE note in CLAUDE.md.
+"""Guarded runtime patches for the pinned Pycord voice receive (PR #3159,
+pinned at its merge commit ``9f7dd16``) — see the DAVE note in CLAUDE.md.
 
 Each patch (a) checks that the upstream code still has the shape it
 expects and skips itself with a WARNING otherwise, so a branch update
