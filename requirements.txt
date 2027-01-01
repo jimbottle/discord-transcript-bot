@@ -39,5 +39,5 @@ reportlab
 flask
 
 # Development: formatter and linter (the same pin as pyproject.toml), tests
-ruff==0.17.7
+ruff==0.17.8
 pytest
